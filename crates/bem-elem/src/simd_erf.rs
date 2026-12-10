@@ -12,7 +12,7 @@
 
 use crate::dd::inv_ln2_dd;
 use crate::erf::{erf_factor, erf_pos_coeffs, erf_pos_deriv_coeffs};
-use crate::exp::{factorial_reciprocals, ln2_1024_dd, turns_1024};
+use crate::exp::{factorial_reciprocals, ln2_4096_dd, turns_4096};
 use crate::simd_exp::{
     dd_add512, dd_mul512, dd_mul_f64_512, exp8_dd512, polyval_compensated512, polyval_f64_512,
 };
@@ -28,9 +28,9 @@ unsafe fn erf8_avx512(inputs: &[f64], out: &mut [f64]) {
     let coeffs = erf_pos_coeffs();
     let derivs = erf_pos_deriv_coeffs();
     let factor = erf_factor();
-    let ln2_1024 = ln2_1024_dd();
-    let inv1024_hi = inv_ln2_dd().hi * 1024.0;
-    let turns = turns_1024();
+    let ln2_4096 = ln2_4096_dd();
+    let inv4096_hi = inv_ln2_dd().hi * 4096.0;
+    let turns = turns_4096();
     let exp_coeffs = factorial_reciprocals();
     let (in_full, in_rem) = inputs.as_chunks::<8>();
     let (out_full, out_rem) = out.as_chunks_mut::<8>();
@@ -66,8 +66,8 @@ unsafe fn erf8_avx512(inputs: &[f64], out: &mut [f64]) {
         let (e_hi, e_lo) = exp8_dd512(
             _mm512_sub_pd(zero, z_hi),
             _mm512_sub_pd(zero, z_lo),
-            ln2_1024,
-            inv1024_hi,
+            ln2_4096,
+            inv4096_hi,
             turns,
             exp_coeffs,
         );

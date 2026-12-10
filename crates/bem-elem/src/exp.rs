@@ -19,34 +19,34 @@ pub(crate) fn factorial_reciprocals() -> &'static [DD] {
     })
 }
 
-/// `ln2/1024` in DD, cached (exact scaling of `ln2_dd`).
-pub(crate) fn ln2_1024_dd() -> DD {
+/// `ln2/4096` in DD, cached (exact scaling of `ln2_dd`).
+pub(crate) fn ln2_4096_dd() -> DD {
     static V: OnceLock<DD> = OnceLock::new();
-    *V.get_or_init(|| ln2_dd().mul_f64(0.0009765625))
+    *V.get_or_init(|| ln2_dd().mul_f64(0.000244140625))
 }
 
-/// 1024th-turn factors `exp(j·ln2/1024)`, j = 0..1023, computed
+/// 4096th-turn factors `exp(j·ln2/4096)`, j = 0..4095, computed
 /// once from the series itself. Entries are assembled by binary
 /// squaring (`c1^(2^i)` by repeated squaring, then `table[j]` from
 /// `table[j without its lowest bit]` times one squaring factor),
-/// so each entry's accumulated DD rounding is ~20 multiplies
-/// (~2⁻¹⁰¹ relative) rather than ~1024 sequential ones.
-pub(crate) fn turns_1024() -> &'static [DD; 1024] {
-    static TABLE: OnceLock<[DD; 1024]> = OnceLock::new();
+/// so each entry's accumulated DD rounding is ~24 multiplies
+/// (~2⁻¹⁰¹ relative) rather than ~4096 sequential ones.
+pub(crate) fn turns_4096() -> &'static [DD; 4096] {
+    static TABLE: OnceLock<[DD; 4096]> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let c1 = exp_series(ln2_1024_dd());
-        let mut powers = [DD::ONE; 10];
+        let c1 = exp_series(ln2_4096_dd());
+        let mut powers = [DD::ONE; 12];
         if let Some(slot) = powers.first_mut() {
             *slot = c1;
         }
-        for i in 1..10 {
+        for i in 1..12 {
             let prev = powers.get(i - 1).copied().unwrap_or(DD::ONE);
             if let Some(slot) = powers.get_mut(i) {
                 *slot = prev.mul(prev);
             }
         }
-        let mut table = [DD::ONE; 1024];
-        for j in 1..1024usize {
+        let mut table = [DD::ONE; 4096];
+        for j in 1..4096usize {
             let bit = j.trailing_zeros() as usize;
             let prev = table.get(j ^ (1usize << bit)).copied().unwrap_or(DD::ONE);
             let factor = powers.get(bit).copied().unwrap_or(DD::ONE);
@@ -58,7 +58,7 @@ pub(crate) fn turns_1024() -> &'static [DD; 1024] {
     })
 }
 
-/// `exp(r)` for the reduced interval `|r| <= ln2/2048 ≈ 0.00034` via
+/// `exp(r)` for the reduced interval `|r| <= ln2/8192 ≈ 8.5e-5` via
 /// compensated Horner evaluation at `r.hi` (first omitted term
 /// < ~1e-34 at the tier bounds), corrected for the `r.lo` part
 /// by the exact factor `exp(r.lo) ~ 1 + r.lo` applied as a DD
@@ -71,7 +71,9 @@ pub(crate) fn exp_series(r: DD) -> DD {
     // Adaptive degree: smallest tier whose first omitted term is
     // < ~1e-34 (absolute) at the tier bound — far below DD epsilon.
     let ar = r.hi.abs();
-    let deg = if ar <= 0.000338 {
+    let deg = if ar <= 8.46e-5 {
+        7
+    } else if ar <= 0.000338 {
         8
     } else if ar <= 0.00135 {
         9
@@ -111,15 +113,15 @@ pub(crate) fn exp_dd(x: DD) -> DD {
     }
     // Ties-to-even integer rounding via bit-exact float addition
     // (shared with the Cody–Waite path; no host libm round).
-    // Reduction modulo ln2/1024 (finer grid => shorter series);
-    // the 1024th-turn remainder is restored from the table.
-    let k1024 = crate::cody_waite::round_nearest_i64(x.hi * inv_ln2_dd().hi * 1024.0) as i32;
-    let r = x.sub(ln2_1024_dd().mul_f64(k1024 as f64));
-    let turn = turns_1024()
-        .get(k1024.rem_euclid(1024) as usize)
+    // Reduction modulo ln2/4096 (finer grid => shorter series);
+    // the 4096th-turn remainder is restored from the table.
+    let k4096 = crate::cody_waite::round_nearest_i64(x.hi * inv_ln2_dd().hi * 4096.0) as i32;
+    let r = x.sub(ln2_4096_dd().mul_f64(k4096 as f64));
+    let turn = turns_4096()
+        .get(k4096.rem_euclid(4096) as usize)
         .copied()
         .unwrap_or(DD::ONE);
-    exp_series(r).mul(turn).scale_pow2(k1024.div_euclid(1024))
+    exp_series(r).mul(turn).scale_pow2(k4096.div_euclid(4096))
 }
 
 /// `expm1(x)` in double-double. Uses the direct series near zero so
