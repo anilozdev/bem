@@ -55,6 +55,7 @@ Approximate-equality assertions (`assert_almost_equal`, epsilons) do **not** sat
 
 - Python passes raw pointers (`data_ptr()` / `ctypes.data`) — **zero-copy**; null pointer with `len>0` at the FFI must return NaN.
 - Spec'd API names (plan §5): `dot_product_f32(weights, input, ReductionMode::StrictSep)`, `tanh_f32`, `bem_py.deterministic_layer`, `bem_py.to_bits_f32`, `bem_py.rust_reference_bits`.
+- Batch transcendentals `exp_f64_batch`/`ln_f64_batch`/`erf_f64_batch` (bem-elem) process 4 evaluations interleaved with identical per-lane operation order — bit-identical to scalar calls; `bem_exp_f64_buf`/`bem_ln_f64_buf`/`bem_erf_f64_buf` (FFI) use them. Erf batch only interleaves on FMA targets (scalar loop elsewhere).
 - `bem` CLI exit codes: `ulp-diff`/`audit` exit 1 on findings/mismatches, 2 on usage errors; `exhaustive` exits 1 if f64-route mismatches > 0.
 - `bem.h` drift is guarded by `crates/bem-ffi/tests/header.rs` (scans Rust sources incl. macro-generated symbols); any new `extern "C"` export must be declared in `crates/bem-ffi/include/bem.h`. GEMM/GEMV FFI calls return status codes (0 ok / 1 invalid, `out` untouched); other float APIs report invalid args as NaN. Actual artifacts are named `bem.dll`/`libbem.so`, not `bem_ffi`.
 

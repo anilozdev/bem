@@ -238,6 +238,100 @@ pub(crate) fn exp2_dd(x: DD) -> DD {
     e.scale_pow2(k as i32)
 }
 
+/// Four-wide interleaved compensated-Horner exp evaluation. Each
+/// lane performs exactly the scalar compensated-Horner operation
+/// sequence (same coefficients, same order per lane), so results
+/// are bit-identical to `exp_f64` per element; interleaving four
+/// independent evaluations exposes instruction-level parallelism
+/// (and SLP packing) across lanes. Lanes outside the fast range
+/// fall back to the scalar `exp_f64` path.
+fn exp_batch4(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
+    let ln2 = ln2_dd();
+    let inv_hi = inv_ln2_dd().hi;
+    let reduce = |x: f64| -> (i64, DD) {
+        let k = crate::cody_waite::round_nearest_i64(x * inv_hi);
+        let r = DD::from_f64(x).sub(ln2.mul_f64(k as f64));
+        (k, r)
+    };
+    let (k0, r0) = reduce(x0);
+    let (k1, r1) = reduce(x1);
+    let (k2, r2) = reduce(x2);
+    let (k3, r3) = reduce(x3);
+    let coeffs = factorial_reciprocals();
+    let top = coeffs.get(23).copied().unwrap_or(DD::ONE);
+    let (mut p0, mut e0) = (top.hi, top.lo);
+    let (mut p1, mut e1) = (top.hi, top.lo);
+    let (mut p2, mut e2) = (top.hi, top.lo);
+    let (mut p3, mut e3) = (top.hi, top.lo);
+    for coeff in coeffs.get(..23).unwrap_or(&[]).iter().rev() {
+        let (prod, pi) = crate::dd::two_prod(p0, r0.hi);
+        let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
+        e0 = e0 * r0.hi + pi;
+        e0 = e0 + sg + coeff.lo;
+        p0 = s;
+        let (prod, pi) = crate::dd::two_prod(p1, r1.hi);
+        let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
+        e1 = e1 * r1.hi + pi;
+        e1 = e1 + sg + coeff.lo;
+        p1 = s;
+        let (prod, pi) = crate::dd::two_prod(p2, r2.hi);
+        let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
+        e2 = e2 * r2.hi + pi;
+        e2 = e2 + sg + coeff.lo;
+        p2 = s;
+        let (prod, pi) = crate::dd::two_prod(p3, r3.hi);
+        let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
+        e3 = e3 * r3.hi + pi;
+        e3 = e3 + sg + coeff.lo;
+        p3 = s;
+    }
+    let finish = |p: f64, e: f64, r: DD, k: i64, x: f64| -> f64 {
+        if !x.is_finite() || x < -700.0 || x > 700.0 {
+            return exp_f64(x);
+        }
+        let v = DD::new(p, e);
+        let v = v.add(v.mul_f64(r.lo));
+        let y = v.scale_pow2(k as i32).to_f64();
+        if !y.is_finite() || y == 0.0 {
+            exp_f64(x)
+        } else {
+            y
+        }
+    };
+    [
+        finish(p0, e0, r0, k0, x0),
+        finish(p1, e1, r1, k1, x1),
+        finish(p2, e2, r2, k2, x2),
+        finish(p3, e3, r3, k3, x3),
+    ]
+}
+
+/// Batch `exp` for f64 slices: `out[i] = exp(inputs[i])`, computed
+/// four evaluations at a time with interleaved compensated-Horner
+/// steps. Bit-identical to calling `exp_f64` per element.
+///
+/// # Panics
+/// Panics if `inputs` and `out` have different lengths.
+pub fn exp_f64_batch(inputs: &[f64], out: &mut [f64]) {
+    assert_eq!(inputs.len(), out.len(), "exp_f64_batch length mismatch");
+    let (in_full, in_rem) = inputs.as_chunks::<4>();
+    let (out_full, out_rem) = out.as_chunks_mut::<4>();
+    for (inp, outp) in in_full.iter().zip(out_full.iter_mut()) {
+        let mut it = inp.iter();
+        let x0 = it.next().copied().unwrap_or(0.0);
+        let x1 = it.next().copied().unwrap_or(0.0);
+        let x2 = it.next().copied().unwrap_or(0.0);
+        let x3 = it.next().copied().unwrap_or(0.0);
+        let vals = exp_batch4(x0, x1, x2, x3);
+        for (slot, v) in outp.iter_mut().zip(vals.iter()) {
+            *slot = *v;
+        }
+    }
+    for (x, o) in in_rem.iter().zip(out_rem.iter_mut()) {
+        *o = exp_f64(*x);
+    }
+}
+
 /// `exp(x)` for f64, correctly rounded except for inputs whose true
 /// result lies within ~2^-100 relative of a rounding midpoint.
 pub fn exp_f64(x: f64) -> f64 {
@@ -361,6 +455,42 @@ mod tests {
             );
         }
         assert!(worst <= 1, "worst exp ulp vs std: {worst}");
+    }
+
+    #[test]
+    fn exp_batch_matches_scalar() {
+        let mut inputs: Vec<f64> = (-1000i32..1000).map(|i| i as f64 * 0.037).collect();
+        inputs.extend([
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            709.0,
+            -709.0,
+            800.0,
+            -800.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            5e-324,
+            1e30,
+        ]);
+        let mut out = vec![0.0f64; inputs.len()];
+        exp_f64_batch(&inputs, &mut out);
+        for (x, y) in inputs.iter().zip(out.iter()) {
+            let want = exp_f64(*x);
+            assert!(
+                y.to_bits() == want.to_bits() || (y.is_nan() && want.is_nan()),
+                "batch mismatch at {x}: {y} vs {want}"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "length mismatch")]
+    fn exp_batch_length_mismatch_panics() {
+        let mut out = [0.0f64; 2];
+        exp_f64_batch(&[1.0], &mut out);
     }
 
     #[test]

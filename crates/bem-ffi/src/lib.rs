@@ -247,11 +247,12 @@ buf_f32!(bem_tanh_f32_buf, tanh_f32);
 buf_f32!(bem_sin_f32_buf, sin_f32);
 buf_f32!(bem_cos_f32_buf, cos_f32);
 buf_f32!(bem_ln_f32_buf, ln_f32);
-buf_f64!(bem_exp_f64_buf, exp_f64);
+// bem_exp_f64_buf / bem_ln_f64_buf / bem_erf_f64_buf are defined in
+// gemm.rs via the batch kernels.
 buf_f64!(bem_tanh_f64_buf, tanh_f64);
 buf_f64!(bem_sin_f64_buf, sin_f64);
 buf_f64!(bem_cos_f64_buf, cos_f64);
-buf_f64!(bem_ln_f64_buf, ln_f64);
+// bem_ln_f64_buf defined in gemm.rs (batch).
 
 #[cfg(test)]
 mod tests {

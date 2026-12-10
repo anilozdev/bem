@@ -7,7 +7,10 @@
 //! stand-in whose cost is representative of a libm call.
 
 use crate::harness::{compare, should_run, BenchConfig, BenchResult, Rng};
-use bem_elem::{cos_f64, erf_f64, exp_f64, ln_f64, pow_f64, sin_f64, sqrt_f64, tanh_f64};
+use bem_elem::{
+    cos_f64, erf_f64, erf_f64_batch, exp_f64, exp_f64_batch, ln_f64, ln_f64_batch, pow_f64,
+    sin_f64, sqrt_f64, tanh_f64,
+};
 
 const ELEMS: usize = 4_096;
 
@@ -31,11 +34,47 @@ pub fn run_all(config: BenchConfig, filter: Option<&str>) -> Vec<BenchResult> {
     if should_run(filter, "elem_exp") {
         row(&mut out, config, "exp", &exp_in, exp_f64, f64::exp);
     }
+    if should_run(filter, "elem_exp_batch") {
+        let mut exp_out = vec![0.0f64; ELEMS];
+        let baseline = || exp_in.iter().map(|x| x.exp()).sum::<f64>();
+        let bem = || {
+            exp_f64_batch(&exp_in, &mut exp_out);
+            exp_out.iter().sum::<f64>()
+        };
+        out.push(compare(
+            config,
+            "elem_exp_batch",
+            &format!("{ELEMS} elems"),
+            ELEMS as u64,
+            ELEMS as u64,
+            ELEMS as u64,
+            baseline,
+            bem,
+        ));
+    }
     let ln_in: Vec<f64> = (0..ELEMS)
         .map(|_| (rng.range_f64(-20.0, 20.0)).exp2())
         .collect();
     if should_run(filter, "elem_ln") {
         row(&mut out, config, "ln", &ln_in, ln_f64, f64::ln);
+    }
+    if should_run(filter, "elem_ln_batch") {
+        let mut ln_out = vec![0.0f64; ELEMS];
+        let baseline = || ln_in.iter().map(|x| x.ln()).sum::<f64>();
+        let bem = || {
+            ln_f64_batch(&ln_in, &mut ln_out);
+            ln_out.iter().sum::<f64>()
+        };
+        out.push(compare(
+            config,
+            "elem_ln_batch",
+            &format!("{ELEMS} elems"),
+            ELEMS as u64,
+            ELEMS as u64,
+            ELEMS as u64,
+            baseline,
+            bem,
+        ));
     }
     let trig_in = rng.vec_f64(ELEMS, -100.0, 100.0);
     if should_run(filter, "elem_sin") {
@@ -51,6 +90,24 @@ pub fn run_all(config: BenchConfig, filter: Option<&str>) -> Vec<BenchResult> {
     let erf_in = rng.vec_f64(ELEMS, -4.0, 4.0);
     if should_run(filter, "elem_erf") {
         row(&mut out, config, "erf", &erf_in, erf_f64, erf_baseline);
+    }
+    if should_run(filter, "elem_erf_batch") {
+        let mut erf_out = vec![0.0f64; ELEMS];
+        let baseline = || erf_in.iter().map(|x| erf_baseline(*x)).sum::<f64>();
+        let bem = || {
+            erf_f64_batch(&erf_in, &mut erf_out);
+            erf_out.iter().sum::<f64>()
+        };
+        out.push(compare(
+            config,
+            "elem_erf_batch",
+            &format!("{ELEMS} elems"),
+            ELEMS as u64,
+            ELEMS as u64,
+            ELEMS as u64,
+            baseline,
+            bem,
+        ));
     }
     let sqrt_in: Vec<f64> = (0..ELEMS)
         .map(|_| (rng.range_f64(-20.0, 20.0)).exp2())

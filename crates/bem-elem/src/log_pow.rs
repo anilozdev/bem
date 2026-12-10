@@ -12,7 +12,7 @@ use crate::exp::exp_dd;
 const SQRT2: f64 = std::f64::consts::SQRT_2;
 
 /// Cached DD reciprocals `1/(2k+1)` for the Horner atanh form.
-fn odd_reciprocals() -> &'static [DD] {
+pub(crate) fn odd_reciprocals() -> &'static [DD] {
     static TABLE: std::sync::OnceLock<Vec<DD>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         (0..64u64)
@@ -22,7 +22,7 @@ fn odd_reciprocals() -> &'static [DD] {
 }
 
 /// Derivative coefficients `(k+1)/(2k+3)` for the atanh Horner form.
-fn odd_deriv_coeffs() -> &'static [DD] {
+pub(crate) fn odd_deriv_coeffs() -> &'static [DD] {
     static TABLE: std::sync::OnceLock<Vec<DD>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         let c = odd_reciprocals();

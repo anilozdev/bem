@@ -31,7 +31,7 @@ fn split(a: f64) -> (f64, f64) {
 
 /// Knuth's two-sum: `(s, e)` with `s = fl(a + b)`, `e` the exact error.
 #[inline]
-fn two_sum(a: f64, b: f64) -> (f64, f64) {
+pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
     let s = a + b;
     let bb = s - a;
     let e = (a - (s - bb)) + (b - bb);
@@ -54,7 +54,7 @@ fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
 /// resulting `(p, e)` pair — and therefore every DD result built on
 /// it — is bit-identical either way; only the speed differs.
 #[inline]
-fn two_prod(a: f64, b: f64) -> (f64, f64) {
+pub(crate) fn two_prod(a: f64, b: f64) -> (f64, f64) {
     let p = a * b;
     #[cfg(target_feature = "fma")]
     {

@@ -121,6 +121,7 @@ void bem_tanh_f64_buf(double *ptr, size_t len);
 void bem_sin_f64_buf(double *ptr, size_t len);
 void bem_cos_f64_buf(double *ptr, size_t len);
 void bem_ln_f64_buf(double *ptr, size_t len);
+void bem_erf_f64_buf(double *ptr, size_t len);
 
 #ifdef __cplusplus
 } /* extern "C" */

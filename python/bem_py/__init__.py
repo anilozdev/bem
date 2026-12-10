@@ -130,6 +130,9 @@ def _declare_signatures(lib):
         fn = getattr(lib, f"bem_pow_{suffix}")
         fn.restype = typ
         fn.argtypes = [typ, typ]
+    _erf_buf = getattr(lib, "bem_erf_f64_buf")
+    _erf_buf.restype = None
+    _erf_buf.argtypes = [ctypes.POINTER(f64), usz]
     for name in ("exp", "tanh", "sin", "cos", "ln"):
         for typ, suffix in ((f32, "f32"), (f64, "f64")):
             fn = getattr(lib, f"bem_{name}_{suffix}_buf")

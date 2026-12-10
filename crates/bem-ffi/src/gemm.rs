@@ -150,6 +150,49 @@ pub unsafe extern "C" fn bem_gemv_f64(
     0
 }
 
+fn batch_buf(ptr: *mut f64, len: usize, batch: fn(&[f64], &mut [f64])) {
+    if let Some(slice) = unsafe { slice_mut_f64(ptr, len) } {
+        let (full, rem) = slice.as_chunks_mut::<4>();
+        for chunk in full.iter_mut() {
+            let mut inp = [0.0f64; 4];
+            for (slot, v) in inp.iter_mut().zip(chunk.iter()) {
+                *slot = *v;
+            }
+            batch(&inp, chunk.as_mut_slice());
+        }
+        let inp: Vec<f64> = rem.to_vec();
+        batch(&inp, rem);
+    }
+}
+
+/// In-place batch `exp` over `len` f64 values (interleaved
+/// four-wide kernel; bit-identical to per-element `bem_exp_f64`).
+///
+/// # Safety
+/// Crate-level pointer contract.
+#[no_mangle]
+pub unsafe extern "C" fn bem_exp_f64_buf(ptr: *mut f64, len: usize) {
+    batch_buf(ptr, len, bem_elem::exp_f64_batch);
+}
+
+/// In-place batch `ln` over `len` f64 values.
+///
+/// # Safety
+/// Crate-level pointer contract.
+#[no_mangle]
+pub unsafe extern "C" fn bem_ln_f64_buf(ptr: *mut f64, len: usize) {
+    batch_buf(ptr, len, bem_elem::ln_f64_batch);
+}
+
+/// In-place batch `erf` over `len` f64 values.
+///
+/// # Safety
+/// Crate-level pointer contract.
+#[no_mangle]
+pub unsafe extern "C" fn bem_erf_f64_buf(ptr: *mut f64, len: usize) {
+    batch_buf(ptr, len, bem_elem::erf_f64_batch);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +246,19 @@ mod tests {
             },
             0
         );
+    }
+
+    #[test]
+    fn exp_buf_batch_matches_scalar() {
+        let mut buf: Vec<f64> = (-20i32..20).map(|i| i as f64 * 0.37).collect();
+        buf.push(709.0);
+        buf.push(-709.0);
+        let want: Vec<u64> = buf
+            .iter()
+            .map(|x| bem_elem::exp_f64(*x).to_bits())
+            .collect();
+        unsafe { bem_exp_f64_buf(buf.as_mut_ptr(), buf.len()) };
+        assert!(buf.iter().zip(want.iter()).all(|(x, w)| x.to_bits() == *w));
     }
 
     #[test]
