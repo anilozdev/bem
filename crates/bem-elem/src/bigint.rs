@@ -338,13 +338,30 @@ pub fn pi_scaled(bits: usize) -> BigUint {
     a.sub(&b).shr(guard)
 }
 
+/// Extract `count` (<= 53) bits of `v` starting at `start`, without
+/// allocating (limb reads via `.get()` only).
+fn bits_at(v: &BigUint, start: usize, count: usize) -> u64 {
+    let limb_idx = start / 64;
+    let offset = start % 64;
+    let lo = v.limbs.get(limb_idx).copied().unwrap_or(0);
+    let mut out = lo >> offset;
+    if offset + count > 64 {
+        let hi = v.limbs.get(limb_idx + 1).copied().unwrap_or(0);
+        out |= hi << (64 - offset);
+    }
+    if count < 64 {
+        out &= (1u64 << count) - 1;
+    }
+    out
+}
+
 /// Top 53 bits of `v` as a normalised integer `T` in `[2^52, 2^53)`,
-/// with `v ≈ T * 2^(bit_len(v) - 53)` (exact when `bit_len(v) <= 53` up
-/// to the left-shift used for normalisation).
+/// with `v ~ T * 2^(bit_len(v) - 53)` (exact when `bit_len(v) <= 53`
+/// up to the left-shift used for normalisation).
 fn top53(v: &BigUint) -> u64 {
     let bl = v.bit_len();
     if bl > 53 {
-        v.shr(bl - 53).low_u64()
+        bits_at(v, bl - 53, 53)
     } else if bl == 0 {
         0
     } else {
@@ -353,8 +370,11 @@ fn top53(v: &BigUint) -> u64 {
 }
 
 /// Convert `sign * mag * 2^(-scale_bits)` to a double-double by taking
-/// the top 53 + next 53 bits. The value is assumed `<= ~pi` in magnitude
-/// (argument-reduction residuals), so the f64 reconstruction is normal.
+/// the top 53 + next 53 bits, extracted directly from the limbs (no
+/// shifted/subtracted temporary big integers). The value is assumed
+/// `<= ~pi` in magnitude (argument-reduction residuals), so the f64
+/// reconstruction is normal. Bit-identical to the previous
+/// shift/subtract formulation: same top-53 and next-53 chunks.
 pub fn scaled_to_dd(mag: &BigUint, neg: bool, scale_bits: usize) -> DD {
     if mag.is_zero() {
         return DD::ZERO;
@@ -363,16 +383,31 @@ pub fn scaled_to_dd(mag: &BigUint, neg: bool, scale_bits: usize) -> DD {
     let bl = mag.bit_len() as i32;
     let scale = scale_bits as i32;
     let hi_val = mul_pow2(top53(mag) as f64, bl - 53 - scale);
-    // Remainder below the captured top bits (zero when bl <= 53).
+    // Remainder below the captured top bits (zero when bl <= 53):
+    // its bit length is the highest set bit below position bl-53.
     let lo_val = if bl > 53 {
-        let captured =
-            BigUint::from_u64(mag.shr((bl - 53) as usize).low_u64()).shl((bl - 53) as usize);
-        let rem = mag.sub(&captured);
-        if rem.is_zero() {
-            0.0
-        } else {
-            let rbl = rem.bit_len() as i32;
-            mul_pow2(top53(&rem) as f64, rbl - 53 - scale)
+        let cut = (bl - 53) as usize;
+        let mut rbl: Option<usize> = None;
+        for idx in (0..cut.div_ceil(64)).rev() {
+            let mut limb = mag.limbs.get(idx).copied().unwrap_or(0);
+            if idx == (cut - 1) / 64 && !cut.is_multiple_of(64) {
+                limb &= (1u64 << (cut % 64)) - 1;
+            }
+            if limb != 0 {
+                rbl = Some(idx * 64 + (64 - limb.leading_zeros() as usize));
+                break;
+            }
+        }
+        match rbl {
+            None => 0.0,
+            Some(rbl) => {
+                let lo_int = if rbl > 53 {
+                    bits_at(mag, rbl - 53, 53)
+                } else {
+                    bits_at(mag, 0, rbl) << (53 - rbl)
+                };
+                mul_pow2(lo_int as f64, rbl as i32 - 53 - scale)
+            }
         }
     } else {
         0.0

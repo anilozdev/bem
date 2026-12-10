@@ -27,6 +27,9 @@ pub(crate) fn factorial_reciprocals() -> &'static [DD] {
 /// forms (verified bit-identical outputs via golden vectors and the
 /// fingerprint manifest) at lower operation count.
 pub(crate) fn exp_series(r: DD) -> DD {
+    // Serial compensated Horner on all targets: measured faster than
+    // the Estrin-compensated form (independent chains hide latency
+    // poorly at these operation counts; throughput is flop-bound).
     let coeffs = factorial_reciprocals();
     // Adaptive degree: smallest tier whose first omitted term is
     // < ~1e-34 (absolute) at the tier bound — far below DD epsilon.

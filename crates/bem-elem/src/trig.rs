@@ -16,14 +16,16 @@ use crate::exp::{exp_dd, expm1_dd};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-fn pi_scaled_cached(bits: usize) -> BigUint {
-    static CACHE: OnceLock<Mutex<HashMap<usize, BigUint>>> = OnceLock::new();
+/// Cached `floor((π/2) · 2^w)` shared via `Arc` (no clone/shift of
+/// the limb vector on every Payne–Hanek reduction).
+fn half_pi_cached(w: usize) -> std::sync::Arc<BigUint> {
+    static CACHE: OnceLock<Mutex<HashMap<usize, std::sync::Arc<BigUint>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(v) = cache.lock().unwrap().get(&bits) {
-        return v.clone();
+    if let Some(v) = cache.lock().unwrap().get(&w) {
+        return std::sync::Arc::clone(v);
     }
-    let v = pi_scaled(bits);
-    cache.lock().unwrap().insert(bits, v.clone());
+    let v = std::sync::Arc::new(pi_scaled(w).shr(1));
+    cache.lock().unwrap().insert(w, std::sync::Arc::clone(&v));
     v
 }
 
@@ -57,7 +59,7 @@ pub(crate) fn reduce_pi2_payne_hanek(x: f64) -> (DD, u64) {
     let shift = (w as i32 + e - 52) as usize;
     let big_x = BigUint::from_u64(mantissa).shl(shift);
     // half_pi = floor((π/2) * 2^w).
-    let half_pi = pi_scaled_cached(w).shr(1);
+    let half_pi = half_pi_cached(w);
     let (mut q, mut r) = big_x.divmod(&half_pi);
     // Round q to nearest: if 2r >= half_pi, increment q.
     let twice_r = r.mul_small(2);
