@@ -38,14 +38,16 @@ pub(crate) fn odd_deriv_coeffs() -> &'static [DD] {
 }
 
 /// `2*atanh(z)` via compensated Horner in `w = z^2` (non-FMA targets;
-/// `|z| <= 0.172` after range reduction, so `w <= 0.0295` and 22 terms
-/// leave a tail < 5e-36), with the derivative correction for `w.lo`.
+/// `|z| <= 0.172` after range reduction, so `w <= 0.0295` and 20 terms
+/// leave a tail < 6e-33 in `P` — ~0.5 DD ulp, and ≤2e-33 absolute in
+/// `ln(m)` after the `2z` factor), with the derivative correction
+/// for `w.lo`.
 fn atanh_horner_two(z: DD) -> DD {
     let w = z.mul(z);
     let coeffs = odd_reciprocals();
-    let p = DD::polyval_compensated_qts(coeffs.get(..22).unwrap_or(&[]), w.hi);
+    let p = DD::polyval_compensated_qts(coeffs.get(..20).unwrap_or(&[]), w.hi);
     let dp = DD::from_f64(crate::trig_series::polyval_f64(
-        odd_deriv_coeffs().get(..21).unwrap_or(&[]),
+        odd_deriv_coeffs().get(..19).unwrap_or(&[]),
         w.hi,
     ));
     let p2 = p.add(dp.mul_f64(w.lo));
