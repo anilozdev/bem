@@ -175,10 +175,10 @@ pub(crate) fn tanh_dd(x: DD) -> DD {
     if x.hi.abs() < 0.5 {
         // tanh(x) = expm1(2x) / (expm1(2x) + 2): no cancellation.
         let e = expm1_dd(x.mul_f64(2.0));
-        e.div(e.add_f64(2.0))
+        e.div_compensated(e.add_f64(2.0))
     } else {
         let e = exp_dd(x.mul_f64(2.0));
-        e.sub_f64(1.0).div(e.add_f64(1.0))
+        e.sub_f64(1.0).div_compensated(e.add_f64(1.0))
     }
 }
 
