@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod bigint;
+mod bigint32;
 mod cody_waite;
 mod dd;
 mod erf;

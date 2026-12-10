@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 /// Little-endian limbs, trimmed (zero == empty vec).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BigUint {
-    limbs: Vec<u64>,
+    pub(crate) limbs: Vec<u64>,
 }
 
 impl BigUint {
@@ -29,7 +29,7 @@ impl BigUint {
         }
     }
 
-    fn trim(&mut self) {
+    pub(crate) fn trim(&mut self) {
         while self.limbs.last() == Some(&0) {
             self.limbs.pop();
         }
@@ -246,7 +246,22 @@ impl BigUint {
     /// remainder is shifted and reduced **in place** (same limb-level
     /// operations, same quotient/remainder bits — just no per-bit heap
     /// allocation, which dominated Payne–Hanek reduction cost).
+    /// Division dispatch: base-2^32 Knuth division for operands up
+    /// to 384 bits (every f32-origin Payne–Hanek reduction),
+    /// bitwise long division otherwise. Identical results either way.
     pub fn divmod(&self, d: &BigUint) -> (BigUint, BigUint) {
+        assert!(!d.is_zero(), "division by zero");
+        if self.cmp_mag(d) == Ordering::Less {
+            return (BigUint::zero(), self.clone());
+        }
+        let shift = (32 - (d.bit_len() % 32)) % 32;
+        if d.bit_len() <= 384 && self.bit_len() + shift <= 512 {
+            return self.divmod_base32(d);
+        }
+        self.divmod_slow(d)
+    }
+
+    pub(crate) fn divmod_slow(&self, d: &BigUint) -> (BigUint, BigUint) {
         assert!(!d.is_zero(), "division by zero");
         if self.cmp_mag(d) == Ordering::Less {
             return (BigUint::zero(), self.clone());
