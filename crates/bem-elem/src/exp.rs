@@ -20,7 +20,7 @@ pub(crate) fn factorial_reciprocals() -> &'static [DD] {
 }
 
 /// `ln2/64` in DD, cached (exact scaling of `ln2_dd`).
-fn ln2_64_dd() -> DD {
+pub(crate) fn ln2_64_dd() -> DD {
     static V: OnceLock<DD> = OnceLock::new();
     *V.get_or_init(|| ln2_dd().mul_f64(0.015625))
 }
@@ -28,7 +28,7 @@ fn ln2_64_dd() -> DD {
 /// Sixty-fourth-turn factors `exp(j·ln2/64)`, j = 0..63, computed
 /// once from the series itself (repeated DD multiplication by
 /// the `j = 1` factor, which the series evaluates directly).
-fn sixtyfourth_turns() -> &'static [DD; 64] {
+pub(crate) fn sixtyfourth_turns() -> &'static [DD; 64] {
     static TABLE: OnceLock<[DD; 64]> = OnceLock::new();
     TABLE.get_or_init(|| {
         let c1 = exp_series(ln2_64_dd());
