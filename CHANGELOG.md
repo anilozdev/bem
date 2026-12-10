@@ -1,0 +1,142 @@
+# Changelog
+
+All notable changes to BitExact-Math (BEM) will be documented in this file.
+
+The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.1.0"`).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-10
+
+Initial release. BEM is a zero-dependency, `std`-only Rust workspace
+(`bem-core`, `bem-elem`, `bem-ffi`, `bem-audit`, `bem-cli`, `bem-bench`)
+with `#![forbid(unsafe_code)]` in `bem-core`/`bem-audit`/`bem-bench`,
+`#![deny(unsafe_code)]` in `bem-elem` (isolated AVX-512 intrinsics
+modules only), and `unsafe` confined to pointer-to-slice conversion in
+`bem-ffi`. It guarantees 0 ULP deviation at the `to_bits()` level across
+languages (Rust ↔ Python/NumPy/PyTorch), compilers, optimisation
+profiles, and CPU architectures (see `README.md` and `ARCHITECTURE.md`).
+
+### Added
+
+- **`bem-core` deterministic kernels**: explicit `StrictSep`/`StrictFma`
+  multiply-add contracts (never bare `a * b + c`), fixed reduction
+  topology (64-element leaf blocks, 4 lanes combined `(l0+l1)+(l2+l3)`,
+  adjacent-pair binary tree; output bits invariant to SIMD width,
+  thread count, and alignment), and deterministic GEMV/GEMM over a
+  transposed `B` with a reusable zero-allocation `ReductionScratch`.
+  GEMM dispatches a width-4 SLP kernel on baseline targets, a
+  width-16 blocked kernel on AVX targets, a ≤2-leaf locals fast path
+  on both, and per-cell dot products for remainders — all
+  bit-identical per cell.
+- **`bem-elem` double-double transcendentals** (~106-bit significand,
+  no host `libm` anywhere; `sqrt` uses the IEEE-mandated hardware
+  operation): `exp`, `exp2`, `expm1`, `ln`, `log2`, `sin`, `cos`,
+  `tanh`, `erf`, `pow` for `f32`/`f64`, plus AVX-512 batch kernels
+  (`exp`/`ln`/`erf`/`sin`/`cos` buffers) with scalar fallback per lane.
+  Constants (`ln2`, π, factorials, π/2 limbs, reciprocal tables) are
+  computed at runtime from series/big-integer Machin formulas — no
+  hand-typed decimal digits. Argument reduction is two-path:
+  a Cody–Waite double-double fast path for `|x| ≤ 2²⁰` with a
+  cancellation guard, and exact big-integer Payne–Hanek reduction
+  (fixed-array form with 192/256-bit reciprocal quotients) for large
+  magnitudes, bit-identical to each other at `f64` (170k-case test).
+  FMA `two_prod` and Dekker-splitting `two_prod` are both exposed and
+  pinned by the boundary parity suite in
+  `crates/bem-elem/src/dd_parity_tests.rs`.
+- **`bem-ffi` C-ABI shared library** (`bem.dll`/`libbem.so`/
+  `libbem.dylib`): 45 exported symbols declared in the hand-authored
+  `crates/bem-ffi/include/bem.h` (guarded by a header-drift test),
+  including GEMV/GEMM status-code calls and batch buffer exports.
+  Null/short buffers yield `NaN`, never UB. Compiled C/C++ examples
+  (`examples/c/basic_bem.c`, `examples/cpp/`) and NumPy/PyTorch
+  examples (`examples/python/`) with a full guide in
+  `docs/FFI_INTEGRATION.md`.
+- **`bem_py` Python package**: ctypes zero-copy bridge
+  (`bem_py.deterministic_layer`, `bem_py.to_bits_f32`,
+  `bem_py.rust_reference_bits`) plus a pure-Python double-double
+  mirror (`python/bem_py/reference.py`) used as the differential
+  oracle. Python may use NumPy/PyTorch locally; the Rust binaries
+  use none of it.
+- **`bem-audit` and `bem-cli`** (`bem` binary): line-oriented Python
+  scanner for non-deterministic floating-point patterns (host `libm`,
+  implicit FMA contraction, pairwise summation); `eval` bit-pattern
+  inspection; ULP-diff; a parallel dynamically-chunked exhaustive
+  `2^32` sweep engine (`--fn tanh|exp|sin|erf|all`, `--threads`,
+  `--stride`, `--sample-limit`); and a canonical LF-only
+  `bem fingerprint` manifest (40 lines, 3125 bytes, SHA-256 computed
+  by a `std`-only implementation with runtime-derived constants).
+- **`bem-bench`**: zero-dependency benchmark harness (warmup +
+  21-sample median/p95, `--filter`, `--format table|csv`) comparing
+  BEM against `std` baselines.
+- **Cross-platform CI** (`.github/workflows/ci.yml`): fmt/clippy gate;
+  test matrix across ubuntu/windows/macos at debug, opt-level 3, and
+  `-C target-cpu=native`; an aarch64 `cargo check`; C/C++ example
+  smoke builds; Python differential + chained-drift steps; and a
+  `cross-platform-verify` matrix (linux-x86_64, linux-x86_64-native,
+  macos-aarch64, windows-x86_64) with a `verify-parity` job asserting
+  byte-for-byte identical fingerprint manifests.
+
+### Changed
+
+- Performance work keeping every output bit-identical (each step
+  re-verified against the fingerprint manifest): Cody–Waite fast path
+  for `sin`/`cos` reduction (with compensated accumulation and
+  hi-only quotient selection with a near-half guard), transposed-`B`
+  zero-allocation GEMM, allocation-free fixed-array Payne–Hanek with
+  reciprocal quotients and u128 column accumulation, `ln2/16384`
+  exp reduction grid with binary-squaring turn tables, geometric
+  table splits for `ln` mantissas, cancellation-free positive-term
+  `erf` series, adaptive series-degree tiers across exp/ln/sin/cos/erf,
+  plain-f64 derivative corrections, quick-two-sum compensated Horner,
+  mode-specialized leaf kernels, and AVX-512 batch kernels for all
+  transcendentals (including a vectorized Payne–Hanek path for
+  large-argument batch `sin`/`cos`).
+- Rejected after measurement (documented in commit history): heuristic
+  f64 fast paths for `exp` (1-ULP common-mode errors), Estrin-compensated
+  series forms, split-half Horner evaluation, and per-step branchy
+  quick-two-sum selection in `erf`.
+
+### Fixed
+
+- `expm1(-0.0)` now returns `-0.0` (sign bit preserved) in Rust and
+  the Python mirror, via explicit zero checks in the `f64`/`f32`
+  wrappers.
+- `pow` double-double overflow/underflow: `pow(f64::MAX, 2.0)` and
+  peers now return `±inf`/`±0` per IEEE-754 instead of `NaN`, by
+  returning `hi` directly for infinite `hi` in `DD::to_f64`/`to_f32`,
+  short-circuiting infinite products in `DD::mul`/`mul_f64` to
+  `(±inf, 0)`, prescaling overflowing operands by 2⁻²⁸ in
+  `two_prod_dekker` so finite products stay exact on the Dekker path,
+  and guarding reciprocal-of-overflow/underflow in `pow_int_dd`.
+  Mirrored identically in `bem_py/reference.py`.
+- `two_prod` documentation corrected to state the exact domains
+  (split overflow handled by prescaling; subnormal error terms may
+  differ between FMA and Dekker forms by at most one subnormal ulp,
+  including ±0 sign — pinned by `dd_parity_tests.rs`).
+
+### Verification status at release
+
+- `cargo test --workspace`: 112 passed (default target) / 114 passed
+  (`-C target-cpu=native`), 0 failed — counts differ by cfg-gated
+  SIMD tests. Release-profile suites also green on both targets.
+- Golden vectors vs mpmath at 80 decimal digits
+  (`tests/vectors/`, 504 `f64` + 501 `f32` vectors): 0 mismatches.
+- Rust-vs-Python differential (`tests/differential/run_differential.py`):
+  1,897 checks, max ULP = 0.
+- Chained drift (`tests/differential/chained_drift.py`): 10,000-step
+  Lorenz bit-identical at steps 1000/5000/10000; STFT→Mel→Conv1D→iSTFT
+  chain SHA-256 identical (128/128 mel samples bit-identical).
+- Exhaustive `f32` sweeps (all 2³² patterns, compared against the
+  f64 double-double route; host-`libm` disagreements are ≤1 ULP and
+  adjudicated in BEM's favour where sampled): `exp_f32` 0 mismatches,
+  `erf_f32` 0, `tanh_f32` 0 (full sweeps); `sin_f32` clean at stride
+  257 (16,711,936 patterns) — the full `sin_f32` sweep is not run to
+  completion for this release.
+- Fingerprint manifest SHA-256
+  `e5a2be0820033bc350a4bfe7451527b3fce76fb64683c14696815e43b12bbbd2`
+  byte-identical across generic, `--release`, and
+  `-C target-cpu=native` builds (verified locally 2026-12-10; CI
+  asserts the same across OS/architecture).
