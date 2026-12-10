@@ -56,12 +56,12 @@ fn ln_batch4(xs: [f64; 4]) -> [f64; 4] {
     let w3 = z3.mul(z3);
     let coeffs = odd_reciprocals();
     let derivs = odd_deriv_coeffs();
-    let top = coeffs.get(29).copied().unwrap_or(DD::ONE);
+    let top = coeffs.get(21).copied().unwrap_or(DD::ONE);
     let (mut p0, mut ep0) = (top.hi, top.lo);
     let (mut p1, mut ep1) = (top.hi, top.lo);
     let (mut p2, mut ep2) = (top.hi, top.lo);
     let (mut p3, mut ep3) = (top.hi, top.lo);
-    for coeff in coeffs.get(..29).unwrap_or(&[]).iter().rev() {
+    for coeff in coeffs.get(..21).unwrap_or(&[]).iter().rev() {
         let (prod, pi) = two_prod(p0, w0.hi);
         let (s, sg) = two_sum(prod, coeff.hi);
         ep0 = ep0 * w0.hi + pi;
@@ -83,12 +83,12 @@ fn ln_batch4(xs: [f64; 4]) -> [f64; 4] {
         ep3 = ep3 + sg + coeff.lo;
         p3 = s;
     }
-    let dtop = derivs.get(28).copied().unwrap_or(DD::ZERO);
+    let dtop = derivs.get(20).copied().unwrap_or(DD::ZERO);
     let (mut d0, mut ed0) = (dtop.hi, dtop.lo);
     let (mut d1, mut ed1) = (dtop.hi, dtop.lo);
     let (mut d2, mut ed2) = (dtop.hi, dtop.lo);
     let (mut d3, mut ed3) = (dtop.hi, dtop.lo);
-    for coeff in derivs.get(..28).unwrap_or(&[]).iter().rev() {
+    for coeff in derivs.get(..20).unwrap_or(&[]).iter().rev() {
         let (prod, pi) = two_prod(d0, w0.hi);
         let (s, sg) = two_sum(prod, coeff.hi);
         ed0 = ed0 * w0.hi + pi;
