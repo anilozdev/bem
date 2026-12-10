@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod fma;
+mod gemm_block;
 mod linalg;
 mod reduce;
 mod scratch;

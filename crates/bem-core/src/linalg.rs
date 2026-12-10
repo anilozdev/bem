@@ -50,10 +50,47 @@ fn gemm_impl<T: Red>(
     }
     let b_t = transpose_b(b, k, n);
     let mut c = vec![T::zero(); m * n];
-    let mut scratch = ReductionScratch::<T>::new();
+    let mut scratches: [ReductionScratch<T>; 4] = std::array::from_fn(|_| ReductionScratch::new());
+    // The width-4 SLP kernel wins on baseline (SSE2-class) targets;
+    // with AVX2/AVX-512 available the per-cell kernel vectorizes over
+    // the contraction index instead and is faster. Both paths are
+    // bit-identical; this only chooses codegen shape.
+    let use_block4 = !cfg!(target_feature = "avx2") && !cfg!(target_feature = "avx512f");
     for (a_row, c_row) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
-        for (bt_row, cell) in b_t.chunks_exact(k).zip(c_row.iter_mut()) {
-            *cell = dot_with_scratch(a_row, bt_row, mode, &mut scratch);
+        let mut col = 0usize;
+        while col + 4 <= n {
+            if use_block4 {
+                let bt_block = b_t.get(col * k..(col + 4) * k).unwrap_or(&[]);
+                if let Some(c_block) = c_row.get_mut(col..col + 4) {
+                    crate::gemm_block::gemm_row_block4(
+                        a_row,
+                        bt_block,
+                        c_block,
+                        &mut scratches,
+                        k,
+                        mode,
+                    );
+                }
+            } else if let Some(scratch0) = scratches.first_mut() {
+                for (bt_row, cell) in b_t
+                    .chunks_exact(k)
+                    .skip(col)
+                    .take(4)
+                    .zip(c_row.iter_mut().skip(col).take(4))
+                {
+                    *cell = dot_with_scratch(a_row, bt_row, mode, scratch0);
+                }
+            }
+            col += 4;
+        }
+        for (bt_row, cell) in b_t
+            .chunks_exact(k)
+            .skip(col)
+            .zip(c_row.iter_mut().skip(col))
+        {
+            if let Some(scratch0) = scratches.first_mut() {
+                *cell = dot_with_scratch(a_row, bt_row, mode, scratch0);
+            }
         }
     }
     c

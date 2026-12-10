@@ -11,6 +11,28 @@ use crate::exp::exp_dd;
 
 const SQRT2: f64 = std::f64::consts::SQRT_2;
 
+/// Cached DD reciprocals `1/(2k+1)` for the Horner atanh form.
+fn odd_reciprocals() -> &'static [DD] {
+    static TABLE: std::sync::OnceLock<Vec<DD>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        (0..64u64)
+            .map(|k| DD::ONE.div_f64((2 * k + 1) as f64))
+            .collect()
+    })
+}
+
+/// `2*atanh(z)` via Horner in `z^2` (non-FMA targets; `|z| <= 0.172`
+/// after range reduction, so 30 terms is far past DD convergence).
+fn atanh_horner_two(z: DD) -> DD {
+    let w = z.mul(z);
+    let coeffs = odd_reciprocals();
+    let mut result = coeffs.get(30).copied().unwrap_or(DD::ONE);
+    for coeff in coeffs.get(..30).unwrap_or(&[]).iter().rev() {
+        result = result.mul(w).add(*coeff);
+    }
+    result.mul(z).mul_f64(2.0)
+}
+
 /// `ln(x)` in double-double for finite `x > 0`.
 pub(crate) fn ln_dd(x: DD) -> DD {
     let mut d = x;
@@ -36,7 +58,11 @@ pub(crate) fn ln_dd(x: DD) -> DD {
     }
     // ln(m) = 2*atanh((m-1)/(m+1))
     let z = m.sub_f64(1.0).div(m.add_f64(1.0));
-    let ln_m = crate::dd::atanh_series_fast(z).mul_f64(2.0);
+    let ln_m = if cfg!(target_feature = "fma") {
+        crate::dd::atanh_series_fast(z).mul_f64(2.0)
+    } else {
+        atanh_horner_two(z)
+    };
     ln_m.add(ln2_dd().mul_f64(e as f64))
 }
 

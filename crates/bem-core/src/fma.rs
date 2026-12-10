@@ -1,8 +1,12 @@
 //! FMA primitives implementing the two execution contracts.
 //!
-//! `StrictSep` inserts an optimisation barrier (`black_box`) between the
-//! multiply and the add so LLVM cannot contract the pair into a fused
-//! multiply-add, whatever the optimisation level or target-cpu flags.
+//! `StrictSep` relies on Rust's floating-point semantics: ordinary
+//! `a * b + c` is *not* fused into a single-rounding FMA by rustc/LLVM
+//! (fusion happens only via the explicit `mul_add` intrinsic), at any
+//! optimisation level or target-cpu setting. The distinguishing-vector
+//! tests below (run in CI under debug, release, and native profiles)
+//! pin this behaviour, and the fingerprint manifest would change if a
+//! future toolchain ever contracted the pair.
 //! `StrictFma` uses [`f32::mul_add`]/[`f64::mul_add`], which perform a
 //! single-rounding fused operation (hardware `vfmadd` where available,
 //! a software fallback otherwise).
@@ -11,9 +15,7 @@
 #[inline]
 pub fn mul_add_sep_f32(a: f32, b: f32, c: f32) -> f32 {
     let product = a * b;
-    // Barrier: prevents the multiply and add from being fused into one
-    // FMA, which would skip the intermediate rounding.
-    core::hint::black_box(product) + c
+    product + c
 }
 
 /// `round(a * b + c)` with a single rounding for `f32`.
@@ -26,7 +28,7 @@ pub fn mul_add_fused_f32(a: f32, b: f32, c: f32) -> f32 {
 #[inline]
 pub fn mul_add_sep_f64(a: f64, b: f64, c: f64) -> f64 {
     let product = a * b;
-    core::hint::black_box(product) + c
+    product + c
 }
 
 /// `round(a * b + c)` with a single rounding for `f64`.

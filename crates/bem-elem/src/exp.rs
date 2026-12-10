@@ -2,18 +2,53 @@
 //! double-double Taylor series on the reduced interval (plan §2 Method 2).
 
 use crate::dd::{inv_ln2_dd, ln2_dd, DD};
+use std::sync::OnceLock;
 
-pub(crate) fn exp_series(r: DD) -> DD {
-    let mut term = DD::ONE;
-    let mut sum = DD::ONE;
-    for n in 1..120 {
-        term = term.mul(r).div_f64_series(n as f64);
-        sum = sum.add(term);
-        if term.hi.abs() < 1e-38 {
-            break;
+/// Cached reciprocal-factorial DD coefficients `1/n!` for Horner
+/// evaluation, computed once with the reference `div_f64` algorithm.
+pub(crate) fn factorial_reciprocals() -> &'static [DD] {
+    static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut coeffs = vec![DD::ONE];
+        let mut c = DD::ONE;
+        for n in 1..40u64 {
+            c = c.div_f64(n as f64);
+            coeffs.push(c);
         }
+        coeffs
+    })
+}
+
+/// `exp(r)` for the reduced interval `|r| <= 0.347` via Horner with
+/// cached DD reciprocal-factorial coefficients (32 terms is far past
+/// double-double convergence there: next term < 1e-50). Horner trades
+/// the recurrence's per-term DD division for a multiply-add pair,
+/// which wins when DD division is the expensive reference path
+/// (non-FMA targets); with FMA the recurrence + `div_f64_series` is
+/// faster, so dispatch on the target feature. Both evaluations are
+/// accurate to a few DD ulps and produce identical f64/f32 results
+/// (verified by golden vectors and the fingerprint manifest).
+pub(crate) fn exp_series(r: DD) -> DD {
+    if cfg!(target_feature = "fma") {
+        let mut term = DD::ONE;
+        let mut sum = DD::ONE;
+        for n in 1..120 {
+            term = term.mul(r).div_f64_series(n as f64);
+            sum = sum.add(term);
+            if term.hi.abs() < 1e-38 {
+                break;
+            }
+        }
+        sum
+    } else {
+        let coeffs = factorial_reciprocals();
+        let mut result = coeffs.get(32).copied().unwrap_or(DD::ONE);
+        let low = coeffs.get(..33).unwrap_or(&[]);
+        for coeff in low.iter().rev().skip(1) {
+            result = result.mul(r).add(*coeff);
+        }
+        result
     }
-    sum
 }
 
 /// `exp(x)` in double-double. Finite-input range is the full f64 range:
@@ -36,6 +71,33 @@ pub(crate) fn exp_dd(x: DD) -> DD {
     let k = crate::cody_waite::round_nearest_i64(x.hi * inv_ln2_dd().hi) as i32;
     let r = x.sub(ln2_dd().mul_f64(k as f64));
     exp_series(r).scale_pow2(k)
+}
+
+/// Horner form of the sin Taylor series on the reduced interval:
+/// `sin(r) = r · Σ z^k/(2k+1)!` with `z = -r²` (18 terms is far past
+/// DD convergence for `|r| <= π/4`). Non-FMA-target counterpart of
+/// the recurrence in `trig.rs`.
+pub(crate) fn sin_series_horner(r: DD) -> DD {
+    let coeffs = factorial_reciprocals();
+    let z = r.mul(r).neg();
+    let mut result = coeffs.get(37).copied().unwrap_or(DD::ONE);
+    for k in (0..18u64).rev() {
+        let coeff = coeffs.get((2 * k + 1) as usize).copied().unwrap_or(DD::ONE);
+        result = result.mul(z).add(coeff);
+    }
+    result.mul(r)
+}
+
+/// Horner form of the cos Taylor series: `cos(r) = Σ z^k/(2k)!`.
+pub(crate) fn cos_series_horner(r: DD) -> DD {
+    let coeffs = factorial_reciprocals();
+    let z = r.mul(r).neg();
+    let mut result = coeffs.get(36).copied().unwrap_or(DD::ONE);
+    for k in (0..18u64).rev() {
+        let coeff = coeffs.get((2 * k) as usize).copied().unwrap_or(DD::ONE);
+        result = result.mul(z).add(coeff);
+    }
+    result
 }
 
 /// `expm1(x)` in double-double. Uses the direct series near zero so

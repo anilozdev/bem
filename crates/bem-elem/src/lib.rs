@@ -10,6 +10,7 @@
 mod bigint;
 mod cody_waite;
 mod dd;
+mod erf;
 mod exp;
 mod log_pow;
 mod trig;

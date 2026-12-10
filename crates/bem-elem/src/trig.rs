@@ -75,6 +75,14 @@ pub(crate) fn reduce_pi2_payne_hanek(x: f64) -> (DD, u64) {
 }
 
 fn sin_series(r: DD) -> DD {
+    if cfg!(target_feature = "fma") {
+        sin_series_recurrence(r)
+    } else {
+        crate::exp::sin_series_horner(r)
+    }
+}
+
+fn sin_series_recurrence(r: DD) -> DD {
     let r2 = r.mul(r).neg();
     let mut term = r;
     let mut sum = r;
@@ -90,6 +98,14 @@ fn sin_series(r: DD) -> DD {
 }
 
 fn cos_series(r: DD) -> DD {
+    if cfg!(target_feature = "fma") {
+        cos_series_recurrence(r)
+    } else {
+        crate::exp::cos_series_horner(r)
+    }
+}
+
+fn cos_series_recurrence(r: DD) -> DD {
     let r2 = r.mul(r).neg();
     let mut term = DD::ONE;
     let mut sum = DD::ONE;
@@ -188,34 +204,7 @@ pub(crate) fn tanh_dd(x: DD) -> DD {
     }
 }
 
-/// `erf(x)` in double-double. Maclaurin series; for `|x| > 6` the result
-/// is `±1` at double-double precision (erfc(6) ≈ 2e-17 < 2^-53).
-pub(crate) fn erf_dd(x: DD) -> DD {
-    if x.hi > 6.0 {
-        return DD::ONE;
-    }
-    if x.hi < -6.0 {
-        return DD::ONE.neg();
-    }
-    let x2 = x.mul(x).neg();
-    let mut term = x;
-    let mut sum = x;
-    for n in 1..400u64 {
-        // term_n = term_{n-1} * (-x^2) * (2n-1) / (n * (2n+1))
-        term = term
-            .mul(x2)
-            .mul_f64((2 * n - 1) as f64)
-            .div_f64_series(n as f64)
-            .div_f64_series((2 * n + 1) as f64);
-        sum = sum.add(term);
-        if term.hi.abs() < 1e-38 {
-            break;
-        }
-    }
-    // 2/sqrt(pi)
-    let factor = DD::from_f64(2.0).div(crate::dd::pi_dd().sqrt());
-    sum.mul(factor)
-}
+use crate::erf::erf_dd;
 
 /// `sin(x)` for f64.
 pub fn sin_f64(x: f64) -> f64 {
