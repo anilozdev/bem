@@ -10,6 +10,10 @@ requires-python = ">=3.9"
 license = { text = "MIT" }
 keywords = ["deterministic", "floating-point", "ieee-754", "numerical", "reproducible"]
 
+[project.urls]
+Homepage = "https://github.com/anilozdev/bem"
+Repository = "https://github.com/anilozdev/bem"
+
 [project.optional-dependencies]
 numpy = ["numpy"]
 torch = ["torch"]

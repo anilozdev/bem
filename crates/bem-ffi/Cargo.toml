@@ -4,6 +4,8 @@ version = { workspace = true }
 edition = { workspace = true }
 rust-version = { workspace = true }
 license = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
 description = "C-ABI bridge for the BitExact-Math deterministic kernel"
 include = ["src/**/*", "include/bem.h"]
 

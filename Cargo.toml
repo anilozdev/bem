@@ -14,6 +14,8 @@ edition = "2021"
 rust-version = "1.99"
 license = "MIT"
 version = "0.1.0"
+repository = "https://github.com/anilozdev/bem"
+homepage = "https://github.com/anilozdev/bem"
 keywords = ["deterministic", "floating-point", "ieee-754", "numerical", "reproducible"]
 categories = ["algorithms", "science"]
 
