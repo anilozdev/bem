@@ -6,6 +6,10 @@ rust-version = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }
 homepage = { workspace = true }
+documentation = "https://docs.rs/bem-core"
+keywords = { workspace = true }
+categories = { workspace = true }
+readme = "README.md"
 description = "Bit-exact deterministic core arithmetic: FMA contracts and fixed-topology reductions"
 
 [lib]

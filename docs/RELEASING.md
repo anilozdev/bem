@@ -26,10 +26,21 @@ it assumes.
    `docs/RELEASE_NOTES_v0.1.0.md`) from the previous release's file;
    the `github-release` job uses it as the release body when present
    and falls back to generated notes otherwise.
-4. Set `repository` (and optionally `homepage`/`documentation`) in
-   `[workspace.package]` once the code is hosted publicly — the
-   manifests currently omit them, which `cargo publish` warns about
-   but accepts. The git remote must exist for the tag/release jobs.
+4. Confirm package metadata is still wired for crates.io and PyPI
+   (already set; do not drop it when bumping the version):
+   - `[workspace.package]` has `repository` and `homepage`
+     (`https://github.com/anilozdev/bem`). Each publishable crate
+     (`bem-core`, `bem-elem`, `bem-ffi`, `bem-audit`, `bem-cli`)
+     inherits `keywords` and `categories`, and sets `readme = "README.md"`
+     plus `documentation = "https://docs.rs/<crate>"`.
+   - `python/pyproject.toml` has `keywords`, `classifiers`, and
+     `[project.urls]` (Homepage, Repository, Changelog, Issues, Source).
+     `scripts/build_wheel.py` copies those fields into the wheel
+     `METADATA`, with `Description-Content-Type: text/markdown` and the
+     root `README.md` as the long description (setuptools rejects a
+     `readme` path outside `python/`, so the wheel script is the source
+     of the PyPI description).
+   The git remote must exist for the tag/release jobs.
 5. Local dry runs (never publish from a workstation):
    ```sh
    cargo test --workspace --release

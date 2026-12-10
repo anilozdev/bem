@@ -6,6 +6,10 @@ rust-version = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }
 homepage = { workspace = true }
+documentation = "https://docs.rs/bem-audit"
+keywords = { workspace = true }
+categories = { workspace = true }
+readme = "README.md"
 description = "Static analyzer flagging non-deterministic floating-point patterns in Python sources"
 
 [lib]
