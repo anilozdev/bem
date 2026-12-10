@@ -19,34 +19,34 @@ pub(crate) fn factorial_reciprocals() -> &'static [DD] {
     })
 }
 
-/// `ln2/4096` in DD, cached (exact scaling of `ln2_dd`).
-pub(crate) fn ln2_4096_dd() -> DD {
+/// `ln2/16384` in DD, cached (exact scaling of `ln2_dd`).
+pub(crate) fn ln2_16384_dd() -> DD {
     static V: OnceLock<DD> = OnceLock::new();
-    *V.get_or_init(|| ln2_dd().mul_f64(0.000244140625))
+    *V.get_or_init(|| ln2_dd().mul_f64(0.00006103515625))
 }
 
-/// 4096th-turn factors `exp(j·ln2/4096)`, j = 0..4095, computed
+/// 16384th-turn factors `exp(j·ln2/16384)`, j = 0..16383, computed
 /// once from the series itself. Entries are assembled by binary
 /// squaring (`c1^(2^i)` by repeated squaring, then `table[j]` from
 /// `table[j without its lowest bit]` times one squaring factor),
-/// so each entry's accumulated DD rounding is ~24 multiplies
-/// (~2⁻¹⁰¹ relative) rather than ~4096 sequential ones.
-pub(crate) fn turns_4096() -> &'static [DD; 4096] {
-    static TABLE: OnceLock<[DD; 4096]> = OnceLock::new();
+/// so each entry's accumulated DD rounding is ~28 multiplies
+/// (~2⁻¹⁰¹ relative) rather than ~16384 sequential ones.
+pub(crate) fn turns_16384() -> &'static [DD; 16384] {
+    static TABLE: OnceLock<[DD; 16384]> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let c1 = exp_series(ln2_4096_dd());
-        let mut powers = [DD::ONE; 12];
+        let c1 = exp_series(ln2_16384_dd());
+        let mut powers = [DD::ONE; 14];
         if let Some(slot) = powers.first_mut() {
             *slot = c1;
         }
-        for i in 1..12 {
+        for i in 1..14 {
             let prev = powers.get(i - 1).copied().unwrap_or(DD::ONE);
             if let Some(slot) = powers.get_mut(i) {
                 *slot = prev.mul(prev);
             }
         }
-        let mut table = [DD::ONE; 4096];
-        for j in 1..4096usize {
+        let mut table = [DD::ONE; 16384];
+        for j in 1..16384usize {
             let bit = j.trailing_zeros() as usize;
             let prev = table.get(j ^ (1usize << bit)).copied().unwrap_or(DD::ONE);
             let factor = powers.get(bit).copied().unwrap_or(DD::ONE);
@@ -58,7 +58,7 @@ pub(crate) fn turns_4096() -> &'static [DD; 4096] {
     })
 }
 
-/// `exp(r)` for the reduced interval `|r| <= ln2/8192 ≈ 8.5e-5` via
+/// `exp(r)` for the reduced interval `|r| <= ln2/32768 ≈ 2.1e-5` via
 /// compensated Horner evaluation at `r.hi` (first omitted term
 /// < ~1e-34 at the tier bounds), corrected for the `r.lo` part
 /// by the exact factor `exp(r.lo) ~ 1 + r.lo` applied as a DD
@@ -71,7 +71,9 @@ pub(crate) fn exp_series(r: DD) -> DD {
     // Adaptive degree: smallest tier whose first omitted term is
     // < ~1e-34 (absolute) at the tier bound — far below DD epsilon.
     let ar = r.hi.abs();
-    let deg = if ar <= 8.46e-5 {
+    let deg = if ar <= 2.11e-5 {
+        6
+    } else if ar <= 8.46e-5 {
         7
     } else if ar <= 0.000338 {
         8
@@ -113,15 +115,15 @@ pub(crate) fn exp_dd(x: DD) -> DD {
     }
     // Ties-to-even integer rounding via bit-exact float addition
     // (shared with the Cody–Waite path; no host libm round).
-    // Reduction modulo ln2/4096 (finer grid => shorter series);
-    // the 4096th-turn remainder is restored from the table.
-    let k4096 = crate::cody_waite::round_nearest_i64(x.hi * inv_ln2_dd().hi * 4096.0) as i32;
-    let r = x.sub(ln2_4096_dd().mul_f64(k4096 as f64));
-    let turn = turns_4096()
-        .get(k4096.rem_euclid(4096) as usize)
+    // Reduction modulo ln2/16384 (finer grid => shorter series);
+    // the 16384th-turn remainder is restored from the table.
+    let k16384 = crate::cody_waite::round_nearest_i64(x.hi * inv_ln2_dd().hi * 16384.0) as i32;
+    let r = x.sub(ln2_16384_dd().mul_f64(k16384 as f64));
+    let turn = turns_16384()
+        .get(k16384.rem_euclid(16384) as usize)
         .copied()
         .unwrap_or(DD::ONE);
-    exp_series(r).mul(turn).scale_pow2(k4096.div_euclid(4096))
+    exp_series(r).mul(turn).scale_pow2(k16384.div_euclid(16384))
 }
 
 /// `expm1(x)` in double-double. Uses the direct series near zero so

@@ -321,22 +321,22 @@ def _exp_series(r):
     return total
 
 
-_TURNS4096 = None
+_TURNS16384 = None
 
 
-def _turns_4096():
-    global _TURNS4096
-    if _TURNS4096 is None:
-        c1 = _exp_series(ln2_dd().mul_f64(0.000244140625))
+def _turns_16384():
+    global _TURNS16384
+    if _TURNS16384 is None:
+        c1 = _exp_series(ln2_dd().mul_f64(0.00006103515625))
         powers = [c1]
-        for _ in range(11):
+        for _ in range(13):
             powers.append(powers[-1].mul(powers[-1]))
-        table = [DD.from_f64(1.0)] * 4096
-        for j in range(1, 4096):
+        table = [DD.from_f64(1.0)] * 16384
+        for j in range(1, 16384):
             bit = (j & -j).bit_length() - 1
             table[j] = table[j ^ (1 << bit)].mul(powers[bit])
-        _TURNS4096 = table
-    return _TURNS4096
+        _TURNS16384 = table
+    return _TURNS16384
 
 
 def exp_dd(x):
@@ -347,13 +347,13 @@ def exp_dd(x):
     if x.hi < -750.0:
         return DD(0.0, 0.0)
     inv = _inv_ln2_dd()
-    # Reduction modulo ln2/4096, mirroring exp.rs: k4096 = round(x*4096/ln2),
-    # r = x - k4096*(ln2/4096), 4096th-turn restored from the table.
-    k4096 = int(round(x.hi * inv.hi * 4096.0))
+    # Reduction modulo ln2/16384, mirroring exp.rs: k16384 = round(x*16384/ln2),
+    # r = x - k16384*(ln2/16384), 16384th-turn restored from the table.
+    k16384 = int(round(x.hi * inv.hi * 16384.0))
     # Python round() is banker's; exact .5 cases do not occur for the
     # irrational multiplier in practice, and r stays tiny either way.
-    r = x.sub(ln2_dd().mul_f64(0.000244140625).mul_f64(float(k4096)))
-    return _exp_series(r).mul(_turns_4096()[k4096 % 4096]).scale_pow2(k4096 // 4096)
+    r = x.sub(ln2_dd().mul_f64(0.00006103515625).mul_f64(float(k16384)))
+    return _exp_series(r).mul(_turns_16384()[k16384 % 16384]).scale_pow2(k16384 // 16384)
 
 
 def expm1_dd(x):

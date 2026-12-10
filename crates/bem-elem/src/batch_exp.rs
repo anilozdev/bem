@@ -6,7 +6,7 @@
 #[cfg(not(target_feature = "avx512f"))]
 use crate::dd::{inv_ln2_dd, DD};
 #[cfg(not(target_feature = "avx512f"))]
-use crate::exp::{exp_f64, factorial_reciprocals, ln2_4096_dd, turns_4096};
+use crate::exp::{exp_f64, factorial_reciprocals, ln2_16384_dd, turns_16384};
 
 /// Four-wide interleaved compensated-Horner exp evaluation. Each
 /// lane performs exactly the scalar compensated-Horner operation
@@ -17,12 +17,12 @@ use crate::exp::{exp_f64, factorial_reciprocals, ln2_4096_dd, turns_4096};
 /// fall back to the scalar `exp_f64` path.
 #[cfg(not(target_feature = "avx512f"))]
 fn exp_batch4(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
-    let ln2_4096 = ln2_4096_dd();
-    let turns = turns_4096();
+    let ln2_16384 = ln2_16384_dd();
+    let turns = turns_16384();
     let inv_hi = inv_ln2_dd().hi;
     let reduce = |x: f64| -> (i64, DD) {
-        let k = crate::cody_waite::round_nearest_i64(x * inv_hi * 4096.0);
-        let r = DD::from_f64(x).sub(ln2_4096.mul_f64(k as f64));
+        let k = crate::cody_waite::round_nearest_i64(x * inv_hi * 16384.0);
+        let r = DD::from_f64(x).sub(ln2_16384.mul_f64(k as f64));
         (k, r)
     };
     let (k0, r0) = reduce(x0);
@@ -30,12 +30,12 @@ fn exp_batch4(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
     let (k2, r2) = reduce(x2);
     let (k3, r3) = reduce(x3);
     let coeffs = factorial_reciprocals();
-    let top = coeffs.get(7).copied().unwrap_or(DD::ONE);
+    let top = coeffs.get(6).copied().unwrap_or(DD::ONE);
     let (mut p0, mut e0) = (top.hi, top.lo);
     let (mut p1, mut e1) = (top.hi, top.lo);
     let (mut p2, mut e2) = (top.hi, top.lo);
     let (mut p3, mut e3) = (top.hi, top.lo);
-    for coeff in coeffs.get(..7).unwrap_or(&[]).iter().rev() {
+    for coeff in coeffs.get(..6).unwrap_or(&[]).iter().rev() {
         let (prod, pi) = crate::dd::two_prod(p0, r0.hi);
         let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
         e0 = e0 * r0.hi + pi;
@@ -64,10 +64,10 @@ fn exp_batch4(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
         let v = DD::new(p, e);
         let v = v.add(v.mul_f64(r.lo));
         let turn = turns
-            .get(k.rem_euclid(4096) as usize)
+            .get(k.rem_euclid(16384) as usize)
             .copied()
             .unwrap_or(DD::ONE);
-        let y = v.mul(turn).scale_pow2(k.div_euclid(4096) as i32).to_f64();
+        let y = v.mul(turn).scale_pow2(k.div_euclid(16384) as i32).to_f64();
         if !y.is_finite() || y == 0.0 {
             exp_f64(x)
         } else {
