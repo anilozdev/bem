@@ -8,6 +8,12 @@ version = "0.1.0"
 description = "Python bridge for the BitExact-Math deterministic floating-point kernel"
 requires-python = ">=3.9"
 license = { text = "MIT" }
+keywords = ["deterministic", "floating-point", "ieee-754", "numerical", "reproducible"]
+
+[project.optional-dependencies]
+numpy = ["numpy"]
+torch = ["torch"]
+test = ["mpmath", "numpy"]
 
 [tool.setuptools.packages.find]
 where = ["."]

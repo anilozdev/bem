@@ -7,7 +7,7 @@ license = { workspace = true }
 description = "Self-contained correctly-rounded transcendental functions (no host libm)"
 
 [dev-dependencies]
-bem-core = { path = "../bem-core" }
+bem-core = { version = "0.1.0", path = "../bem-core" }
 
 [lib]
 name = "bem_elem"

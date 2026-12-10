@@ -14,6 +14,6 @@ path = "src/main.rs"
 unsafe_code = "forbid"
 
 [dependencies]
-bem-audit = { path = "../bem-audit" }
-bem-core = { path = "../bem-core" }
-bem-elem = { path = "../bem-elem" }
+bem-audit = { version = "0.1.0", path = "../bem-audit" }
+bem-core = { version = "0.1.0", path = "../bem-core" }
+bem-elem = { version = "0.1.0", path = "../bem-elem" }

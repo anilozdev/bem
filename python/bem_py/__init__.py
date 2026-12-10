@@ -5,8 +5,12 @@ raw buffer pointers from NumPy arrays / PyTorch tensors / `array('f')`
 with **zero copies**. The library is located via, in order:
 
 1. the `BEM_LIB` environment variable,
-2. `<repo>/target/release/` then `<repo>/target/debug/`,
-3. the package directory itself.
+2. the bundled library inside the installed package
+   (`bem_py/_libs/` — present in wheels built by
+   `scripts/build_wheel.py`),
+3. `<repo>/target/release/` then `<repo>/target/debug/`
+   (local development builds),
+4. the package directory itself, then the system loader path.
 """
 
 from __future__ import annotations
@@ -67,6 +71,7 @@ def _candidate_paths():
         yield Path(env)
     root = Path(__file__).resolve().parents[2]
     name = _LIB_NAME
+    yield Path(__file__).resolve().parent / "_libs" / name
     yield root / "target" / "release" / name
     yield root / "target" / "debug" / name
     yield Path(__file__).resolve().parent / name

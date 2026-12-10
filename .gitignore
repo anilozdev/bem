@@ -6,3 +6,4 @@ exhaustive_*.log
 
 build/
 *.egg-info/
+dist/

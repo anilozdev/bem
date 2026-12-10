@@ -5,10 +5,11 @@ edition = { workspace = true }
 rust-version = { workspace = true }
 license = { workspace = true }
 description = "C-ABI bridge for the BitExact-Math deterministic kernel"
+include = ["src/**/*", "include/bem.h"]
 
 [dependencies]
-bem-core = { path = "../bem-core" }
-bem-elem = { path = "../bem-elem" }
+bem-core = { version = "0.1.0", path = "../bem-core" }
+bem-elem = { version = "0.1.0", path = "../bem-elem" }
 
 [lib]
 name = "bem"

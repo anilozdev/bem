@@ -5,6 +5,7 @@ edition = { workspace = true }
 rust-version = { workspace = true }
 license = { workspace = true }
 description = "Zero-dependency performance and overhead benchmarks for bem-core and bem-elem"
+publish = false
 
 [[bin]]
 name = "bem-bench"
@@ -14,5 +15,5 @@ path = "src/main.rs"
 unsafe_code = "forbid"
 
 [dependencies]
-bem-core = { path = "../bem-core" }
-bem-elem = { path = "../bem-elem" }
+bem-core = { version = "0.1.0", path = "../bem-core" }
+bem-elem = { version = "0.1.0", path = "../bem-elem" }
