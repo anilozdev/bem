@@ -64,14 +64,20 @@ unsafe fn reduce512(xv: __m512d) -> (__m512d, __m512d, __m512i) {
     let rounded = _mm512_sub_pd(_mm512_add_pd(y, magic), magic);
     let kv: __m512i = _mm512_cvtpd_epi64(rounded);
     let kf = _mm512_cvtepi64_pd(kv);
-    let mut r_hi = xv;
-    let mut r_lo = zero;
+    // Compensated accumulation mirroring scalar Cody–Waite.
+    let mut acc = xv;
+    let mut ehi = zero;
+    let mut elo = zero;
     for limb in pi2_limbs().iter() {
         let prod = _mm512_mul_pd(kf, _mm512_set1_pd(*limb));
-        let (next_hi, next_lo) = dd_add_f64_512(r_hi, r_lo, _mm512_sub_pd(zero, prod));
-        r_hi = next_hi;
-        r_lo = next_lo;
+        let (s, sigma) = two_sum512(acc, _mm512_sub_pd(zero, prod));
+        acc = s;
+        let (e2, sig2) = two_sum512(ehi, sigma);
+        ehi = e2;
+        elo = _mm512_add_pd(elo, sig2);
     }
+    let (r1_hi, r1_lo) = dd_add_f64_512(acc, zero, ehi);
+    let (r_hi, r_lo) = dd_add_f64_512(r1_hi, r1_lo, elo);
     (r_hi, r_lo, kv)
 }
 

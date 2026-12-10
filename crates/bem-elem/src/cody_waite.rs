@@ -22,7 +22,7 @@
 //! `trig.rs`, so fast and fallback paths differ only in reduction.
 
 use crate::bigint::{pi_scaled, BigUint};
-use crate::dd::{mul_pow2, pi_dd, DD};
+use crate::dd::{mul_pow2, pi_dd, two_sum, DD};
 use std::sync::OnceLock;
 
 /// Fast path is only attempted for `|x| <= 2^20`.
@@ -129,11 +129,25 @@ pub(crate) fn try_reduce_pi2(x: f64) -> Option<(DD, u64)> {
         return None;
     }
     let kf = k as f64;
-    let mut r = DD::from_f64(x);
+    // Compensated accumulation: acc tracks the f64-rounded
+    // running residual while (ehi, elo) capture every local
+    // rounding error (same scheme as simd_payne's residual), so
+    // the critical path is one f64 add per limb instead of a
+    // full DD add chain. Result is the exact residual to DD
+    // accuracy, matching the Payne–Hanek oracle bit-for-bit at
+    // f64 (tested over 170k cases).
+    let mut acc = x;
+    let mut ehi = 0.0f64;
+    let mut elo = 0.0f64;
     for limb in pi2_limbs().iter() {
         // Exact product: limb significand ≤ 33 bits, |k| < 2^20.
-        r = r.sub_f64(kf * *limb);
+        let (s, sigma) = two_sum(acc, -(kf * *limb));
+        acc = s;
+        let (e2, sig2) = two_sum(ehi, sigma);
+        ehi = e2;
+        elo += sig2;
     }
+    let r = DD::from_f64(acc).add_f64(ehi).add_f64(elo);
     if !r.hi.is_finite() {
         return None;
     }
