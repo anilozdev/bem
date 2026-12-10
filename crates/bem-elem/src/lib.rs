@@ -25,6 +25,8 @@ mod simd_exp;
 #[cfg(target_feature = "avx512f")]
 mod simd_ln;
 #[cfg(target_feature = "avx512f")]
+mod simd_payne;
+#[cfg(target_feature = "avx512f")]
 mod simd_trig;
 mod trig;
 mod trig_batch;

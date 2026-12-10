@@ -212,6 +212,42 @@ pub fn run_all(config: BenchConfig, filter: Option<&str>) -> Vec<BenchResult> {
             f64::cos,
         );
     }
+    if should_run(filter, "elem_sin_large_batch") {
+        let mut sin_out = vec![0.0f64; ELEMS];
+        let baseline = || large_in.iter().map(|x| x.sin()).sum::<f64>();
+        let bem = || {
+            sin_f64_batch(&large_in, &mut sin_out);
+            sin_out.iter().sum::<f64>()
+        };
+        out.push(compare(
+            config,
+            "elem_sin_large_batch",
+            &format!("{ELEMS} elems"),
+            ELEMS as u64,
+            ELEMS as u64,
+            ELEMS as u64,
+            baseline,
+            bem,
+        ));
+    }
+    if should_run(filter, "elem_cos_large_batch") {
+        let mut cos_out = vec![0.0f64; ELEMS];
+        let baseline = || large_in.iter().map(|x| x.cos()).sum::<f64>();
+        let bem = || {
+            cos_f64_batch(&large_in, &mut cos_out);
+            cos_out.iter().sum::<f64>()
+        };
+        out.push(compare(
+            config,
+            "elem_cos_large_batch",
+            &format!("{ELEMS} elems"),
+            ELEMS as u64,
+            ELEMS as u64,
+            ELEMS as u64,
+            baseline,
+            bem,
+        ));
+    }
     out
 }
 

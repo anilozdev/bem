@@ -22,6 +22,8 @@
 //! `trig.rs`, so fast and fallback paths differ only in reduction.
 
 use crate::bigint::pi_scaled;
+#[cfg(target_feature = "avx512f")]
+use crate::bigint::BigUint;
 use crate::dd::{mul_pow2, pi_dd, DD};
 use std::sync::OnceLock;
 
@@ -50,6 +52,44 @@ pub(crate) fn pi2_limbs() -> &'static [f64; NUM_LIMBS] {
             let chunk = v.shr(shift).low_u64() & mask;
             mul_pow2(chunk as f64, -(bits_taken as i32) + 1)
         })
+    })
+}
+
+/// 26-bit π/2 limbs `P1..P10` (260 bits total) for the vectorized
+/// Payne–Hanek-style large-argument reduction (`simd_payne.rs`):
+/// a 26-bit limb times a 26-bit quotient chunk is exact in f64.
+#[cfg(target_feature = "avx512f")]
+pub(crate) fn pi2_limbs26() -> &'static [f64; 10] {
+    static LIMBS: OnceLock<[f64; 10]> = OnceLock::new();
+    LIMBS.get_or_init(|| {
+        let scale_bits = 260usize;
+        let v = pi_scaled(scale_bits).shr(1);
+        let limb_bits = 26usize;
+        let mask: u64 = (1u64 << limb_bits) - 1;
+        std::array::from_fn(|j| {
+            let bits_taken = limb_bits * (j + 1);
+            let shift = scale_bits - (bits_taken - 1);
+            let chunk = v.shr(shift).low_u64() & mask;
+            mul_pow2(chunk as f64, -(bits_taken as i32) + 1)
+        })
+    })
+}
+
+/// `floor((2/π) · 2^192)` as three little-endian u64 limbs, computed
+/// once by exact integer division against the runtime π (used for
+/// the large-argument quotient `round(x · 2/π)` in `simd_payne.rs`).
+#[cfg(target_feature = "avx512f")]
+pub(crate) fn two_over_pi_scaled192() -> &'static [u64; 3] {
+    static C: OnceLock<[u64; 3]> = OnceLock::new();
+    C.get_or_init(|| {
+        let p = pi_scaled(320);
+        let numerator = BigUint::one().shl(192 + 320 + 1);
+        let (q, _) = numerator.divmod(&p);
+        [
+            q.limbs.first().copied().unwrap_or(0),
+            q.limbs.get(1).copied().unwrap_or(0),
+            q.limbs.get(2).copied().unwrap_or(0),
+        ]
     })
 }
 
@@ -125,6 +165,27 @@ mod tests {
         let diff = sum.sub(want);
         assert_eq!(sum.to_f64().to_bits(), want.to_f64().to_bits());
         assert!(diff.hi.abs() < 1e-30, "limb sum error {}", diff.hi);
+    }
+
+    #[test]
+    #[cfg(target_feature = "avx512f")]
+    fn split26_limbs_sum_to_pi_over_2() {
+        let mut sum = DD::ZERO;
+        for limb in pi2_limbs26().iter() {
+            sum = sum.add_f64(*limb);
+        }
+        let want = pi_dd().div_f64(2.0);
+        assert_eq!(sum.to_f64().to_bits(), want.to_f64().to_bits());
+        let diff = sum.sub(want);
+        assert!(diff.hi.abs() < 1e-30, "limb26 sum error {}", diff.hi);
+        // 26-bit significands: chunk products with 26-bit k chunks exact.
+        for limb in pi2_limbs26().iter() {
+            assert_eq!(
+                DD::from_f64(67_108_863.0).mul_f64(*limb).lo,
+                0.0,
+                "limb26 product not exact for {limb}"
+            );
+        }
     }
 
     #[test]

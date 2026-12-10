@@ -6,10 +6,11 @@
 //! exact limb subtractions), then the compensated-Horner series
 //! with derivative correction — the same operation sequences as
 //! the scalar compensated path, so per-lane results are identical
-//! on the fast-path domain. Lanes outside that domain (non-finite,
-//! `|x| > 2^20`, cancellation guard, suspicious residual) are
-//! recomputed via the scalar wrappers (which take the Payne–Hanek
-//! path where required).
+//! on the fast-path domain. Lanes with `|x| > 2^20` (exponent ≤
+//! 127) are instead reduced by the vectorized Payne–Hanek kernel
+//! in `simd_payne.rs`; anything else outside the fast domains
+//! (non-finite, huge exponent, Cody–Waite cancellation guard,
+//! suspicious residual) is recomputed via the scalar wrappers.
 
 #![allow(unsafe_code)]
 
@@ -24,8 +25,9 @@ use crate::trig_series::{cos_coeffs, cos_deriv_coeffs, sin_coeffs, sin_deriv_coe
 use std::arch::x86_64::{
     __m512d, __m512i, __mmask8, _mm512_add_pd, _mm512_and_pd, _mm512_and_si512,
     _mm512_castpd_si512, _mm512_cmpeq_epi64_mask, _mm512_cvtepi64_pd, _mm512_cvtpd_epi64,
-    _mm512_loadu_pd, _mm512_mask_mov_pd, _mm512_movepi64_mask, _mm512_mul_pd, _mm512_set1_epi64,
-    _mm512_set1_pd, _mm512_srai_epi64, _mm512_storeu_pd, _mm512_storeu_si512, _mm512_sub_pd,
+    _mm512_loadu_pd, _mm512_loadu_si512, _mm512_mask_mov_pd, _mm512_movepi64_mask, _mm512_mul_pd,
+    _mm512_set1_epi64, _mm512_set1_pd, _mm512_srai_epi64, _mm512_storeu_pd, _mm512_storeu_si512,
+    _mm512_sub_pd,
 };
 
 #[cfg(target_feature = "avx512f")]
@@ -96,11 +98,70 @@ unsafe fn trig_batch8_avx512(inputs: &[f64], out: &mut [f64], is_sin: bool) {
         let xv = _mm512_loadu_pd(inp.as_ptr());
         let abs_mask = _mm512_set1_pd(f64::from_bits(0x7FFF_FFFF_FFFF_FFFF));
         let x_abs = _mm512_and_pd(xv, abs_mask);
-        let (r_hi, r_lo, kv) = reduce512(x_abs);
+        // Lane classification: Cody–Waite domain vs large domain.
+        let mut need_large = [false; 8];
+        let mut any_large = false;
+        let mut any_cw = false;
+        for lane in 0..8 {
+            let x = inp.get(lane).copied().unwrap_or(0.0);
+            let large = x.is_finite() && x.abs() > FAST_PATH_MAX;
+            if large {
+                any_large = true;
+            } else if x.is_finite() {
+                any_cw = true;
+            }
+            if let Some(slot) = need_large.get_mut(lane) {
+                *slot = large;
+            }
+        }
+        let zero_v = _mm512_set1_pd(0.0);
         let mut r_hi_arr = [0.0f64; 8];
+        let mut r_lo_arr = [0.0f64; 8];
         let mut k_arr = [0i64; 8];
-        _mm512_storeu_pd(r_hi_arr.as_mut_ptr(), r_hi);
-        _mm512_storeu_si512(k_arr.as_mut_ptr().cast::<__m512i>(), kv);
+        let (mut r_hi, mut r_lo, mut kv) = if any_cw {
+            let (cw_hi, cw_lo, cw_kv) = reduce512(x_abs);
+            _mm512_storeu_pd(r_hi_arr.as_mut_ptr(), cw_hi);
+            _mm512_storeu_pd(r_lo_arr.as_mut_ptr(), cw_lo);
+            _mm512_storeu_si512(k_arr.as_mut_ptr().cast::<__m512i>(), cw_kv);
+            (cw_hi, cw_lo, cw_kv)
+        } else {
+            (zero_v, zero_v, _mm512_set1_epi64(0))
+        };
+        // Vectorized Payne–Hanek for the large lanes, blended in
+        // per lane; lanes it rejects keep the scalar fallback.
+        let mut large_ok = [false; 8];
+        if any_large {
+            let (lr_hi, lr_lo, lq, lok) = crate::simd_payne::large_reduce512(x_abs, inp);
+            let mut lr_hi_arr = [0.0f64; 8];
+            let mut lr_lo_arr = [0.0f64; 8];
+            _mm512_storeu_pd(lr_hi_arr.as_mut_ptr(), lr_hi);
+            _mm512_storeu_pd(lr_lo_arr.as_mut_ptr(), lr_lo);
+            let mut blended = false;
+            for lane in 0..8 {
+                let take = need_large.get(lane).copied().unwrap_or(false)
+                    && lok.get(lane).copied().unwrap_or(false);
+                if take {
+                    if let Some(slot) = r_hi_arr.get_mut(lane) {
+                        *slot = lr_hi_arr.get(lane).copied().unwrap_or(0.0);
+                    }
+                    if let Some(slot) = r_lo_arr.get_mut(lane) {
+                        *slot = lr_lo_arr.get(lane).copied().unwrap_or(0.0);
+                    }
+                    if let Some(slot) = k_arr.get_mut(lane) {
+                        *slot = lq.get(lane).copied().unwrap_or(0);
+                    }
+                    if let Some(slot) = large_ok.get_mut(lane) {
+                        *slot = true;
+                    }
+                    blended = true;
+                }
+            }
+            if blended {
+                r_hi = _mm512_loadu_pd(r_hi_arr.as_ptr());
+                r_lo = _mm512_loadu_pd(r_lo_arr.as_ptr());
+                kv = _mm512_loadu_si512(k_arr.as_ptr().cast::<__m512i>());
+            }
+        }
         let max_ar = r_hi_arr.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
         let deg = trig_deg(max_ar);
         let (z_hi0, z_lo0) = dd_mul512(r_hi, r_lo, r_hi, r_lo);
@@ -165,17 +226,20 @@ unsafe fn trig_batch8_avx512(inputs: &[f64], out: &mut [f64], is_sin: bool) {
         }
         let y = _mm512_add_pd(res_hi, res_lo);
         _mm512_storeu_pd(outp.as_mut_ptr(), y);
-        // Per-lane fallback: anything outside the Cody-Waite domain
-        // or the cancellation guard goes through the scalar path
-        // (which itself falls back to Payne-Hanek where required).
+        // Per-lane fallback: anything outside both reduced domains
+        // (Cody–Waite with its cancellation guard, or the large
+        // Payne–Hanek kernel) goes through the scalar path.
         for lane in 0..8 {
             let x = inp.get(lane).copied().unwrap_or(0.0);
             let r_hi_lane = r_hi_arr.get(lane).copied().unwrap_or(0.0);
             let k_lane = k_arr.get(lane).copied().unwrap_or(0);
+            let is_large = x.is_finite() && x.abs() > FAST_PATH_MAX;
+            let lok = large_ok.get(lane).copied().unwrap_or(false);
             let bad = !x.is_finite()
-                || x.abs() > FAST_PATH_MAX
-                || (k_lane != 0 && r_hi_lane.abs() < GUARD_R_HI)
-                || r_hi_lane.abs() > R_HI_MAX;
+                || (is_large && (!lok || r_hi_lane.abs() > R_HI_MAX))
+                || (!is_large
+                    && ((k_lane != 0 && r_hi_lane.abs() < GUARD_R_HI)
+                        || r_hi_lane.abs() > R_HI_MAX));
             if bad {
                 if let Some(slot) = outp.get_mut(lane) {
                     *slot = if is_sin { sin_f64(x) } else { cos_f64(x) };
