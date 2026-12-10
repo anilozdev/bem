@@ -80,7 +80,7 @@ fn sin_series(r: DD) -> DD {
     let mut sum = r;
     for n in 1..100 {
         let denom = ((2 * n) * (2 * n + 1)) as f64;
-        term = term.mul(r2).div_f64(denom);
+        term = term.mul(r2).div_f64_series(denom);
         sum = sum.add(term);
         if term.hi.abs() < 1e-38 {
             break;
@@ -95,7 +95,7 @@ fn cos_series(r: DD) -> DD {
     let mut sum = DD::ONE;
     for n in 1..100 {
         let denom = ((2 * n - 1) * (2 * n)) as f64;
-        term = term.mul(r2).div_f64(denom);
+        term = term.mul(r2).div_f64_series(denom);
         sum = sum.add(term);
         if term.hi.abs() < 1e-38 {
             break;
@@ -205,8 +205,8 @@ pub(crate) fn erf_dd(x: DD) -> DD {
         term = term
             .mul(x2)
             .mul_f64((2 * n - 1) as f64)
-            .div_f64(n as f64)
-            .div_f64((2 * n + 1) as f64);
+            .div_f64_series(n as f64)
+            .div_f64_series((2 * n + 1) as f64);
         sum = sum.add(term);
         if term.hi.abs() < 1e-38 {
             break;

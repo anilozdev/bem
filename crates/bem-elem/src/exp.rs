@@ -7,7 +7,7 @@ pub(crate) fn exp_series(r: DD) -> DD {
     let mut term = DD::ONE;
     let mut sum = DD::ONE;
     for n in 1..120 {
-        term = term.mul(r).div_f64(n as f64);
+        term = term.mul(r).div_f64_series(n as f64);
         sum = sum.add(term);
         if term.hi.abs() < 1e-38 {
             break;
@@ -57,7 +57,7 @@ pub(crate) fn expm1_dd(x: DD) -> DD {
         let mut term = x;
         let mut sum = x;
         for n in 2..200 {
-            term = term.mul(x).div_f64(n as f64);
+            term = term.mul(x).div_f64_series(n as f64);
             sum = sum.add(term);
             if term.hi.abs() < 1e-38 {
                 break;
