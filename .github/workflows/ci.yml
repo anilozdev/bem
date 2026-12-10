@@ -34,6 +34,12 @@ jobs:
         run: cargo test --workspace
       - name: build cdylib
         run: cargo build --release -p bem-ffi -p bem-cli
+      - name: C/C++ integration examples (Linux smoke)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          gcc -std=c99 -Wall -Wextra -Werror -Icrates/bem-ffi/include examples/c/basic_bem.c -Ltarget/release -lbem -Wl,-rpath,$PWD/target/release -o /tmp/basic_bem && /tmp/basic_bem
+          g++ -std=c++17 -Wall -Wextra -Werror -Icrates/bem-ffi/include examples/cpp/bem_raii_demo.cpp -Ltarget/release -lbem -Wl,-rpath,$PWD/target/release -o /tmp/bem_raii_demo && /tmp/bem_raii_demo
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

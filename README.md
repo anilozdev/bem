@@ -87,6 +87,14 @@ PyTorch tensors are accepted directly (converted via NumPy with no
 copy when already contiguous `float32`). `bem_py.shadow_check` wraps a
 pure-Python layer and asserts its output bits against the Rust kernel.
 
+## FFI integration (C / C++ / Python)
+
+Hand-authored C99/C++11 header at `crates/bem-ffi/include/bem.h`
+(guarded by a Rust drift test), compilable examples in
+`examples/c/`, `examples/cpp/`, and `examples/python/`, and a full
+guide in [`docs/FFI_INTEGRATION.md`](docs/FFI_INTEGRATION.md)
+(build, per-OS linking, buffer/layout rules, error handling).
+
 ## Benchmarks
 
 `bem-bench` (std-only, no criterion) measures bem-core/bem-elem

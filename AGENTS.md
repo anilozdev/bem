@@ -25,6 +25,8 @@ cargo run --release -p bem-cli -- exhaustive --fn sin --stride 257            # 
 cargo run --release -p bem-cli -- exhaustive tanh_f32 32                      # legacy positional form still works
 cargo run --release -p bem-bench [-- --filter gemm --format csv]  # overhead vs std baselines; ~30s, debug builds warn
 cargo run --release -p bem-cli -- fingerprint --out fp.txt        # canonical SHA-256 manifest; must be byte-identical across OS/profiles (CI verify-parity)
+python examples/python/numpy_zero_copy.py                          # needs release bem-ffi built; PYTHONPATH=python if run outside examples/
+gcc -std=c99 -Wall -Wextra -Werror -Icrates/bem-ffi/include examples/c/basic_bem.c -Ltarget/release -lbem -Wl,-rpath,$PWD/target/release -o /tmp/basic_bem && /tmp/basic_bem   # C example (Linux/macOS)
 ```
 
 On Windows PowerShell set `$env:PYTHONPATH="python"` instead. The Python suites need the release cdylib built first (`cargo build --release -p bem-ffi`), or set `BEM_LIB`.
@@ -54,6 +56,7 @@ Approximate-equality assertions (`assert_almost_equal`, epsilons) do **not** sat
 - Python passes raw pointers (`data_ptr()` / `ctypes.data`) — **zero-copy**; null pointer with `len>0` at the FFI must return NaN.
 - Spec'd API names (plan §5): `dot_product_f32(weights, input, ReductionMode::StrictSep)`, `tanh_f32`, `bem_py.deterministic_layer`, `bem_py.to_bits_f32`, `bem_py.rust_reference_bits`.
 - `bem` CLI exit codes: `ulp-diff`/`audit` exit 1 on findings/mismatches, 2 on usage errors; `exhaustive` exits 1 if f64-route mismatches > 0.
+- `bem.h` drift is guarded by `crates/bem-ffi/tests/header.rs` (scans Rust sources incl. macro-generated symbols); any new `extern "C"` export must be declared in `crates/bem-ffi/include/bem.h`. GEMM/GEMV FFI calls return status codes (0 ok / 1 invalid, `out` untouched); other float APIs report invalid args as NaN. Actual artifacts are named `bem.dll`/`libbem.so`, not `bem_ffi`.
 
 ## Gotchas
 

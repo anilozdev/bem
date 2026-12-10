@@ -16,6 +16,8 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+mod gemm;
+
 use bem_core::{dot_product_f32, dot_product_f64, sum_f32, sum_f64, ReductionMode};
 
 /// ABI version encoded as `major * 10000 + minor * 100 + patch` (here 1).
@@ -24,7 +26,7 @@ pub extern "C" fn bem_abi_version() -> u32 {
     1
 }
 
-fn mode(id: u32) -> Option<ReductionMode> {
+pub(crate) fn mode(id: u32) -> Option<ReductionMode> {
     match id {
         0 => Some(ReductionMode::StrictSep),
         1 => Some(ReductionMode::StrictFma),
@@ -34,7 +36,7 @@ fn mode(id: u32) -> Option<ReductionMode> {
 
 /// # Safety
 /// See crate-level pointer contract.
-unsafe fn slice_f32<'a>(ptr: *const f32, len: usize) -> Option<&'a [f32]> {
+pub(crate) unsafe fn slice_f32<'a>(ptr: *const f32, len: usize) -> Option<&'a [f32]> {
     if len == 0 {
         return Some(&[]);
     }
@@ -46,7 +48,7 @@ unsafe fn slice_f32<'a>(ptr: *const f32, len: usize) -> Option<&'a [f32]> {
 
 /// # Safety
 /// See crate-level pointer contract.
-unsafe fn slice_f64<'a>(ptr: *const f64, len: usize) -> Option<&'a [f64]> {
+pub(crate) unsafe fn slice_f64<'a>(ptr: *const f64, len: usize) -> Option<&'a [f64]> {
     if len == 0 {
         return Some(&[]);
     }
@@ -58,7 +60,7 @@ unsafe fn slice_f64<'a>(ptr: *const f64, len: usize) -> Option<&'a [f64]> {
 
 /// # Safety
 /// See crate-level pointer contract.
-unsafe fn slice_mut_f32<'a>(ptr: *mut f32, len: usize) -> Option<&'a mut [f32]> {
+pub(crate) unsafe fn slice_mut_f32<'a>(ptr: *mut f32, len: usize) -> Option<&'a mut [f32]> {
     if len == 0 {
         return Some(&mut []);
     }
@@ -70,7 +72,7 @@ unsafe fn slice_mut_f32<'a>(ptr: *mut f32, len: usize) -> Option<&'a mut [f32]> 
 
 /// # Safety
 /// See crate-level pointer contract.
-unsafe fn slice_mut_f64<'a>(ptr: *mut f64, len: usize) -> Option<&'a mut [f64]> {
+pub(crate) unsafe fn slice_mut_f64<'a>(ptr: *mut f64, len: usize) -> Option<&'a mut [f64]> {
     if len == 0 {
         return Some(&mut []);
     }
