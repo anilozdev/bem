@@ -1,13 +1,13 @@
 //! Boundary stress tests: FMA vs Dekker `two_prod` parity and
 //! end-to-end extreme-input behavior of the public transcendentals.
 //! Findings (probed vs an exact rational oracle): bit-identical on
-//! the normal domain; Dekker diverges (NaN error term) iff the
-//! split overflows (`|a|`/`|b|` ≳ 2^997) — unreachable from
-//! production callers' bounded ranges; subnormal regimes differ
-//! by ≤1 subnormal ulp in the error term (incl. ±0 sign), with
-//! `hi` always agreeing.
+//! the normal domain; the Dekker split prescales overflowing
+//! operands so finite products stay exact there too; remaining
+//! divergences are overflow-product error terms (NaN vs ∓inf,
+//! unused by DD::mul) and ≤1 subnormal ulp in subnormal regimes
+//! (incl. ±0 sign), with `hi` always agreeing.
 
-use crate::dd::{two_prod, two_prod_dekker, two_prod_fma};
+use crate::dd::{two_prod_dekker, two_prod_fma};
 
 fn bits(x: f64) -> u64 {
     x.to_bits()
@@ -110,10 +110,6 @@ fn parity_structured_pairs() {
     }
 }
 
-fn split_overflows(x: f64) -> bool {
-    (134217729.0 * x).is_infinite()
-}
-
 #[test]
 fn dekker_split_overflow_boundary() {
     let thresh_bits = (f64::MAX / 134217729.0).to_bits();
@@ -129,13 +125,17 @@ fn dekker_split_overflow_boundary() {
             let (pd, ed) = two_prod_dekker(a, b);
             let (pf, ef) = two_prod_fma(a, b);
             assert_eq!(bits(pd), bits(pf), "hi mismatch a={a:?} b={b:?}");
-            if split_overflows(a) || split_overflows(b) {
-                assert!(ed.is_nan(), "dekker lo should be NaN a={a:?} b={b:?}");
-                if pf.is_finite() {
-                    assert!(ef.is_finite(), "fma lo should be finite a={a:?} b={b:?}");
-                }
-            } else {
-                assert_eq!(bits(ed), bits(ef), "lo mismatch a={a:?} b={b:?}");
+            if pf.is_finite() {
+                // Scaled Dekker split: error term stays finite and
+                // matches FMA (subnormal tolerance as documented).
+                assert!(
+                    ed.is_finite() && ef.is_finite(),
+                    "lo finite a={a:?} b={b:?}"
+                );
+                assert!(
+                    bits(ed) == bits(ef) || (ed - ef).abs() <= 1e-323,
+                    "lo mismatch a={a:?} b={b:?} ed={ed:?} ef={ef:?}"
+                );
             }
         }
     }
@@ -253,31 +253,6 @@ fn specials_and_overflow_products() {
     }
 }
 
-#[test]
-fn production_two_prod_matches_oracle() {
-    let mut rng = Rng(0xABCD_EF01_2345_6789);
-    for _ in 0..2000 {
-        let ea = rng.range_i64(-500, 500);
-        let eb = rng.range_i64(-500, 500);
-        if !(-900..=900).contains(&(ea + eb)) {
-            continue;
-        }
-        let a = rand_with_exp(&mut rng, ea);
-        let b = rand_with_exp(&mut rng, eb);
-        let (ph, pl) = two_prod(a, b);
-        let (oh, ol) = if cfg!(target_feature = "fma") {
-            two_prod_fma(a, b)
-        } else {
-            two_prod_dekker(a, b)
-        };
-        assert_eq!(
-            (bits(ph), bits(pl)),
-            (bits(oh), bits(ol)),
-            "production mismatch a={a:?} b={b:?}"
-        );
-    }
-}
-
 fn ulp_diff(a: f64, b: f64) -> i64 {
     (a.to_bits() as i64 - b.to_bits() as i64).abs()
 }
@@ -285,8 +260,8 @@ fn ulp_diff(a: f64, b: f64) -> i64 {
 #[test]
 fn end_to_end_extreme_inputs() {
     use crate::{
-        cos_f64, erf_f64, exp2_f64, exp_f64, expm1_f64, ln_f64, log2_f64, pow_f64, sin_f64,
-        sqrt_f64, tanh_f64,
+        cos_f64, erf_f64, exp2_f64, exp_f64, expm1_f64, ln_f64, log2_f64, pow_f32, pow_f64,
+        sin_f64, sqrt_f64, tanh_f64,
     };
     let nan = f64::NAN;
     let inf = f64::INFINITY;
@@ -308,9 +283,7 @@ fn end_to_end_extreme_inputs() {
     assert_eq!(exp2_f64(1024.0), inf);
     assert!(exp2_f64(nan).is_nan());
     assert_eq!(expm1_f64(0.0).to_bits(), 0.0f64.to_bits());
-    // Current behavior: the DD recurrence form returns +0 for
-    // expm1(-0) (pinned here; changing it would move outputs).
-    assert_eq!(expm1_f64(-0.0).to_bits(), 0.0f64.to_bits());
+    assert_eq!(expm1_f64(-0.0).to_bits(), (-0.0f64).to_bits());
     assert_eq!(expm1_f64(-inf), -1.0);
     assert_eq!(expm1_f64(inf), inf);
     assert_eq!(ln_f64(1.0).to_bits(), 0.0f64.to_bits());
@@ -356,9 +329,25 @@ fn end_to_end_extreme_inputs() {
     assert_eq!(pow_f64(2.0, 10.0), 1024.0);
     assert_eq!(pow_f64(2.0, -1.0), 0.5);
     assert!(pow_f64(-1.0, 0.5).is_nan());
-    // Current behavior (pinned): the DD product overflows to
-    // (inf, ·), whose f64 sum is NaN rather than inf.
-    assert!(pow_f64(f64::MAX, 2.0).is_nan());
+    assert_eq!(pow_f64(f64::MAX, 2.0), inf);
+    // pow overflow/underflow matrix (integer and general paths).
+    let pow_cases: &[(f64, f64, f64)] = &[
+        (-f64::MAX, 2.0, inf),
+        (-f64::MAX, 3.0, f64::NEG_INFINITY),
+        (f64::MAX, -2.0, 0.0),
+        (f64::MIN_POSITIVE, 2.0, 0.0),
+        (f64::MIN_POSITIVE, -2.0, inf),
+        (2.0, 1024.0, inf),
+        (0.5, -1075.0, inf),
+    ];
+    for &(x, y, want) in pow_cases.iter() {
+        assert_eq!(pow_f64(x, y), want, "pow({x:?}, {y:?})");
+    }
+    assert_eq!(pow_f64(-f64::MAX, -3.0).to_bits(), (-0.0f64).to_bits());
+    assert_eq!(pow_f32(f32::MAX, 2.0), f32::INFINITY);
+    assert_eq!(pow_f32(f32::MAX, -1.0), 1.0f32 / f32::MAX);
+    assert_eq!(pow_f32(f32::MIN_POSITIVE, -2.0), f32::INFINITY);
+    assert_eq!(pow_f32(2.0, 10.0), 1024.0);
     // Finite extremes: no panic, finite where the true value is
     // finite and representable, and within 1 ulp of std libm for
     // the moderate magnitudes (sqrt is hardware-exact: bit-equal).

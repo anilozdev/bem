@@ -203,6 +203,26 @@ fn pow_int_dd(base: DD, exp: i64) -> DD {
         }
     }
     if neg {
+        // Reciprocal of an overflowed power is signed zero; of an
+        // underflowed-to-zero power is signed infinity. (Without
+        // these guards the DD division propagates inf/NaN terms
+        // from the overflowed/underflowed result pair.)
+        if !result.hi.is_finite() {
+            return DD {
+                hi: if result.hi < 0.0 { -0.0 } else { 0.0 },
+                lo: 0.0,
+            };
+        }
+        if result.hi == 0.0 {
+            return DD {
+                hi: if result.hi.is_sign_negative() {
+                    f64::NEG_INFINITY
+                } else {
+                    f64::INFINITY
+                },
+                lo: 0.0,
+            };
+        }
         DD::ONE.div(result)
     } else {
         result

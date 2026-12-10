@@ -42,6 +42,18 @@ def _quick_two_sum(a, b):
 
 def _two_prod(a, b):
     p = a * b
+    if math.isfinite(p) and (math.isinf(134217729.0 * a) or math.isinf(134217729.0 * b)):
+        # Scaled Dekker split for huge operands (mirrors dd.rs):
+        # prescale overflowing operands by 2^-28, rescale error.
+        na = 28 if math.isinf(134217729.0 * a) else 0
+        nb = 28 if math.isinf(134217729.0 * b) else 0
+        a_s = _mul_pow2(a, -na)
+        b_s = _mul_pow2(b, -nb)
+        ps = a_s * b_s
+        ah, al = _split(a_s)
+        bh, bl = _split(b_s)
+        e_s = ((ah * bh - ps) + ah * bl + al * bh) + al * bl
+        return p, _mul_pow2(e_s, na + nb)
     ah, al = _split(a)
     bh, bl = _split(b)
     e = ((ah * bh - p) + ah * bl + al * bh) + al * bl
@@ -114,12 +126,16 @@ class DD:
 
     def mul(self, o):
         p, e = _two_prod(self.hi, o.hi)
+        if math.isinf(p):
+            return DD(p, 0.0)
         e = e + (self.hi * o.lo + self.lo * o.hi)
         hi, lo = _quick_two_sum(p, e)
         return DD(hi, lo)
 
     def mul_f64(self, b):
         p, e = _two_prod(self.hi, b)
+        if math.isinf(p):
+            return DD(p, 0.0)
         e = e + self.lo * b
         hi, lo = _quick_two_sum(p, e)
         return DD(hi, lo)
@@ -161,6 +177,8 @@ class DD:
     def to_f64(self):
         if self.hi == 0.0:
             return self.hi
+        if math.isinf(self.hi):
+            return self.hi
         return self.hi + self.lo
 
     def cmp(self, o):
@@ -176,7 +194,11 @@ class DD:
 
     def to_f32(self):
         """Mirror of Rust DD::to_f32 (midpoint/step-to-neighbour method)."""
-        if math.isnan(self.hi) or math.isnan(self.lo):
+        if math.isnan(self.hi):
+            return float("nan")
+        if math.isinf(self.hi):
+            return math.copysign(math.inf, self.hi)
+        if math.isnan(self.lo):
             return float("nan")
         if self.hi == 0.0:
             return _f32(self.hi)  # signed zero
@@ -608,12 +630,17 @@ def exp_f32(x):
 
 
 def expm1_f64(x):
-    r = _nan_or_inf(float(x), lambda v: math.inf if v > 0 else -1.0)
-    return r if r is not None else expm1_dd(DD.from_f64(float(x))).to_f64()
+    xf = float(x)
+    if xf == 0.0:
+        return xf  # preserve signed zero: expm1(-0) = -0
+    r = _nan_or_inf(xf, lambda v: math.inf if v > 0 else -1.0)
+    return r if r is not None else expm1_dd(DD.from_f64(xf)).to_f64()
 
 
 def expm1_f32(x):
     xf = _f32(float(x))
+    if xf == 0.0:
+        return xf  # preserve signed zero: expm1(-0) = -0
     r = _nan_or_inf(xf, lambda v: math.inf if v > 0 else -1.0)
     return r if r is not None else expm1_dd(DD.from_f64(xf)).to_f32()
 
@@ -783,7 +810,13 @@ def _pow_int_dd(base, exp):
         n >>= 1
         if n > 0:
             b = b.mul(b)
-    return DD.from_f64(1.0).div(result) if neg else result
+    if neg:
+        if math.isinf(result.hi):
+            return DD(-0.0 if result.hi < 0 else 0.0, 0.0)
+        if result.hi == 0.0:
+            return DD(-math.inf if math.copysign(1.0, result.hi) < 0 else math.inf, 0.0)
+        return DD.from_f64(1.0).div(result)
+    return result
 
 
 def _pow_dd(x, y):

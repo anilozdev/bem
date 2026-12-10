@@ -54,23 +54,20 @@ fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
 /// domain their callers actually reach (bounded series/reduction
 /// operands), so the resulting `(p, e)` pair — and therefore every DD
 /// result built on it — is bit-identical either way there; only the
-/// speed differs. Outside that domain they can diverge:
+/// speed differs. Remaining divergences, pinned down by the parity
+/// stress suite in `dd_parity_tests.rs`:
 ///
-/// * Split overflow: when `|a|` or `|b|` exceeds `MAX / (2^27 + 1)`
-///   (≈ 2^997), `split` overflows to `inf`/`NaN` and the Dekker error
-///   term becomes `NaN`, while the FMA form stays exact for finite
-///   products. No production caller passes operands anywhere near
-///   that magnitude into `two_prod` (series arguments are reduced
-///   to ≲ 36 in magnitude; overflow-product cases still surface as
-///   `inf`/`NaN` in the `hi` word identically).
+/// * Split overflow with finite product is handled by prescaling
+///   (see `two_prod_dekker`), so the error term stays exact there
+///   too. For overflow products (`p = ±inf`) the error terms differ
+///   (`NaN` vs `∓inf`) but `DD::mul` maps infinite products to
+///   `(±inf, 0)` before the error term is used.
 /// * Subnormal error terms: when `p` or the exact error is
 ///   subnormal, the Dekker error term can differ from the FMA form
 ///   by at most one subnormal ulp (5e-324), including a possible
-///   ±0 sign difference on a zero error term.
-///
-/// Both regimes are pinned down by the parity stress suite in
-/// `dd_parity_tests.rs`; neither is reachable from the bounded
-/// ranges above with operands that keep the product normal.
+///   ±0 sign difference on a zero error term. Neither regime is
+///   reachable from production callers' bounded ranges with
+///   operands that keep the product normal.
 #[cfg(any(target_feature = "fma", test))]
 #[inline]
 pub(crate) fn two_prod_fma(a: f64, b: f64) -> (f64, f64) {
@@ -79,10 +76,33 @@ pub(crate) fn two_prod_fma(a: f64, b: f64) -> (f64, f64) {
 }
 
 /// Dekker splitting form of `two_prod` (see the domain note there).
+/// When the unscaled split would overflow (`|a|` or `|b|` above
+/// ~2^997) but the product is finite, the overflowing operand is
+/// prescaled by 2^-28 (exact), split there, and the error term is
+/// rescaled by 2^28 per scaled operand — identical significands,
+/// so the Dekker identities carry over and the result matches the
+/// FMA form (up to the documented subnormal error-term ulp).
 #[cfg(any(not(target_feature = "fma"), test))]
 #[inline]
 pub(crate) fn two_prod_dekker(a: f64, b: f64) -> (f64, f64) {
     let p = a * b;
+    if p.is_finite() && ((SPLITTER * a).is_infinite() || (SPLITTER * b).is_infinite()) {
+        let (a_s, na) = if (SPLITTER * a).is_infinite() {
+            (mul_pow2(a, -28), 28)
+        } else {
+            (a, 0)
+        };
+        let (b_s, nb) = if (SPLITTER * b).is_infinite() {
+            (mul_pow2(b, -28), 28)
+        } else {
+            (b, 0)
+        };
+        let ps = a_s * b_s;
+        let (ah, al) = split(a_s);
+        let (bh, bl) = split(b_s);
+        let e_s = ((ah * bh - ps) + ah * bl + al * bh) + al * bl;
+        return (p, mul_pow2(e_s, na + nb));
+    }
     let (ah, al) = split(a);
     let (bh, bl) = split(b);
     let e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
@@ -217,6 +237,11 @@ impl DD {
     #[inline]
     pub fn mul(self, o: DD) -> DD {
         let (p, e) = two_prod(self.hi, o.hi);
+        if p.is_infinite() {
+            // Overflowed product: (inf, 0) so to_f64 yields ±inf
+            // instead of NaN from inf + (lo = inf/NaN).
+            return DD { hi: p, lo: 0.0 };
+        }
         let e = e + (self.hi * o.lo + self.lo * o.hi);
         let (hi, lo) = quick_two_sum(p, e);
         DD { hi, lo }
@@ -225,6 +250,9 @@ impl DD {
     #[inline]
     pub fn mul_f64(self, b: f64) -> DD {
         let (p, e) = two_prod(self.hi, b);
+        if p.is_infinite() {
+            return DD { hi: p, lo: 0.0 };
+        }
         let e = e + self.lo * b;
         let (hi, lo) = quick_two_sum(p, e);
         DD { hi, lo }
@@ -326,6 +354,12 @@ impl DD {
         if self.hi == 0.0 {
             return self.hi; // preserve signed zero
         }
+        if self.hi.is_infinite() {
+            // Overflowed DD product (hi = ±inf, lo = ∓inf/NaN):
+            // the correctly rounded value is ±inf with hi's sign,
+            // not NaN from hi + lo.
+            return self.hi;
+        }
         self.hi + self.lo
     }
 
@@ -337,7 +371,13 @@ impl DD {
     /// then compare the exact pair against the two midpoints adjacent to
     /// the candidate and step to a neighbour / break the tie to even.
     pub fn to_f32(self) -> f32 {
-        if self.hi.is_nan() || self.lo.is_nan() {
+        if self.hi.is_nan() {
+            return f32::NAN;
+        }
+        if self.hi.is_infinite() {
+            return self.hi as f32;
+        }
+        if self.lo.is_nan() {
             return f32::NAN;
         }
         if self.hi == 0.0 {

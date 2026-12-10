@@ -212,6 +212,9 @@ pub fn expm1_f64(x: f64) -> f64 {
     if x.is_nan() {
         return x;
     }
+    if x == 0.0 {
+        return x; // preserve signed zero: expm1(-0) = -0
+    }
     if x == f64::INFINITY {
         return f64::INFINITY;
     }
@@ -225,6 +228,9 @@ pub fn expm1_f64(x: f64) -> f64 {
 pub fn expm1_f32(x: f32) -> f32 {
     if x.is_nan() {
         return x;
+    }
+    if x == 0.0 {
+        return x; // preserve signed zero: expm1(-0) = -0
     }
     if x == f32::INFINITY {
         return f32::INFINITY;
