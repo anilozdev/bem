@@ -220,28 +220,6 @@ impl DD {
         DD { hi, lo }
     }
 
-    /// Faster DD-by-f64 division for series term recurrences, used only
-    /// where the target has a hardware FMA: two reciprocal multiplies
-    /// plus one fused residual step instead of `div_f64`'s three DD
-    /// multiply-subtract rounds. The quotient is accurate to a few DD
-    /// ulps (vs ~1 ulp for `div_f64`), which is far below the final
-    /// f64/f32 rounding threshold for series terms; on targets without
-    /// FMA this is exactly `div_f64`. Constants and general division
-    /// keep the reference `div_f64` algorithm.
-    #[inline]
-    pub fn div_f64_series(self, b: f64) -> DD {
-        if cfg!(target_feature = "fma") {
-            let inv = 1.0 / b;
-            let q1 = self.hi * inv;
-            let r = (-q1).mul_add(b, self.hi);
-            let q2 = (r + self.lo) * inv;
-            let (hi, lo) = quick_two_sum(q1, q2);
-            DD { hi, lo }
-        } else {
-            self.div_f64(b)
-        }
-    }
-
     /// Compensated (error-tracked) Horner evaluation of a polynomial
     /// with DD coefficients at a scalar `x` (Graillat–Langlois–Maridet
     /// "accurate Horner"): each step splits the product with
@@ -456,23 +434,6 @@ fn next_down_f32(x: f32) -> f32 {
 // Constants, computed at runtime in double-double from their series so
 // no hand-typed decimal digits can be wrong beyond f64 precision.
 // ---------------------------------------------------------------------
-
-/// Series-only atanh variant using `div_f64_series` per term (used by
-/// `ln` evaluation; the ln2 constant above keeps the reference loop).
-pub(crate) fn atanh_series_fast(z: DD) -> DD {
-    let z2 = z.mul(z);
-    let mut term = z;
-    let mut sum = z;
-    for k in 1..200 {
-        term = term.mul(z2);
-        let contrib = term.div_f64_series((2 * k + 1) as f64);
-        sum = sum.add(contrib);
-        if contrib.hi.abs() < 1e-38 {
-            break;
-        }
-    }
-    sum
-}
 
 fn atanh_series(z: DD) -> DD {
     // atanh(z) = z + z^3/3 + z^5/5 + ...
