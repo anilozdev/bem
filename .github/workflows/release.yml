@@ -102,7 +102,7 @@ jobs:
         run: python scripts/build_wheel.py --plat-name ${{ matrix.plat }}
       - name: Verify wheel in clean venv
         shell: bash
-        run: python scripts/verify_wheel.py dist/bem_py-*.whl
+        run: python scripts/verify_wheel.py dist/*.whl
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.label }}

@@ -2,7 +2,7 @@
 
 Usage (from the repository root):
 
-    python scripts/verify_wheel.py dist/bem_py-0.1.0-py3-none-win_amd64.whl [--keep]
+    python scripts/verify_wheel.py dist/bitexact_math-0.1.0-py3-none-win_amd64.whl [--keep]
 
 Creates a temporary venv, installs the wheel with no dependencies
 (the wheel bundles the shared library; NumPy/PyTorch are optional
