@@ -73,7 +73,7 @@ pub(crate) fn ln_dd(x: DD) -> DD {
         e += 1;
     }
     // ln(m) = 2*atanh((m-1)/(m+1))
-    let z = m.sub_f64(1.0).div(m.add_f64(1.0));
+    let z = m.sub_f64(1.0).div_compensated(m.add_f64(1.0));
     let ln_m = if cfg!(target_feature = "fma") {
         crate::dd::atanh_series_fast(z).mul_f64(2.0)
     } else {

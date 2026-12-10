@@ -28,7 +28,19 @@ pub(crate) fn factorial_reciprocals() -> &'static [DD] {
 /// fingerprint manifest) at lower operation count.
 pub(crate) fn exp_series(r: DD) -> DD {
     let coeffs = factorial_reciprocals();
-    let p = DD::polyval_compensated(coeffs.get(..23).unwrap_or(&[]), r.hi);
+    // Adaptive degree: smallest tier whose first omitted term is
+    // < ~1e-34 (absolute) at the tier bound — far below DD epsilon.
+    let ar = r.hi.abs();
+    let deg = if ar <= 0.0625 {
+        16
+    } else if ar <= 0.125 {
+        18
+    } else if ar <= 0.25 {
+        20
+    } else {
+        23
+    };
+    let p = DD::polyval_compensated(coeffs.get(..=deg).unwrap_or(&[]), r.hi);
     p.add(p.mul_f64(r.lo))
 }
 
@@ -148,18 +160,30 @@ fn cos_deriv_coeffs() -> &'static [DD] {
 /// Compensated-Horner sin on the reduced interval (non-FMA targets):
 /// `P(z)` at `z.hi` plus the derivative correction for `z.lo`, where
 /// `z = -r²` in DD. Accurate to a few DD ulps (fingerprint-verified).
+fn trig_deg(ar: f64) -> usize {
+    if ar <= 0.25 {
+        11
+    } else if ar <= 0.5 {
+        14
+    } else {
+        18
+    }
+}
+
 pub(crate) fn sin_series_compensated(r: DD) -> DD {
+    let deg = trig_deg(r.hi.abs());
     let z = r.mul(r).neg();
-    let p = DD::polyval_compensated(sin_coeffs(), z.hi);
-    let dp = DD::polyval_compensated(sin_deriv_coeffs(), z.hi);
+    let p = DD::polyval_compensated(sin_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
+    let dp = DD::polyval_compensated(sin_deriv_coeffs().get(..deg).unwrap_or(&[]), z.hi);
     p.add(dp.mul_f64(z.lo)).mul(r)
 }
 
 /// Compensated-Horner cos on the reduced interval.
 pub(crate) fn cos_series_compensated(r: DD) -> DD {
+    let deg = trig_deg(r.hi.abs());
     let z = r.mul(r).neg();
-    let p = DD::polyval_compensated(cos_coeffs(), z.hi);
-    let dp = DD::polyval_compensated(cos_deriv_coeffs(), z.hi);
+    let p = DD::polyval_compensated(cos_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
+    let dp = DD::polyval_compensated(cos_deriv_coeffs().get(..deg).unwrap_or(&[]), z.hi);
     p.add(dp.mul_f64(z.lo))
 }
 

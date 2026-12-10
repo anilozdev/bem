@@ -263,6 +263,21 @@ impl DD {
         DD::new(p, e)
     }
 
+    /// Two-round DD division: `q1` from the leading words, residual
+    /// `self - o*q1` assembled exactly from the `two_prod`/`two_sum`
+    /// error terms, then `q2` from the residual. Accurate to a few DD
+    /// ulps (vs ~1 for the three-round `div`) at roughly half the
+    /// operation count — used for `ln`'s `(m-1)/(m+1)` quotient.
+    pub(crate) fn div_compensated(self, o: DD) -> DD {
+        let q1 = self.hi / o.hi;
+        let (p, e) = two_prod(q1, o.hi);
+        let (s, es) = two_sum(self.hi, -p);
+        let r_lo = ((self.lo - e) - q1 * o.lo) + es;
+        let r = DD::new(s, r_lo);
+        let q2 = r.hi / o.hi;
+        DD::new(q1, q2)
+    }
+
     /// Multiply by `2^k` (exact unless the result under/overflows f64).
     pub fn scale_pow2(self, k: i32) -> DD {
         DD {
