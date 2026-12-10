@@ -87,6 +87,26 @@ PyTorch tensors are accepted directly (converted via NumPy with no
 copy when already contiguous `float32`). `bem_py.shadow_check` wraps a
 pure-Python layer and asserts its output bits against the Rust kernel.
 
+## Benchmarks
+
+`bem-bench` (std-only, no criterion) measures bem-core/bem-elem
+throughput and overhead vs plain `std` baselines: dot products
+(StrictSep/StrictFma vs std `mul_add`), fixed-tree reductions,
+GEMV/GEMM, and elementwise transcendentals (incl. large-magnitude
+sin/cos). Each scenario runs warmup rounds plus 21 samples and
+reports median ns/op and the overhead multiplier.
+
+```sh
+cargo run --release -p bem-bench
+cargo run --release -p bem-bench -- --filter gemm --format csv
+cargo run --release -p bem-bench -- --iters 51 --warmup 5
+RUSTFLAGS="-C target-cpu=native" cargo run --release -p bem-bench
+```
+
+Options: `--filter <name>` (substring), `--format table|csv`,
+`--iters <n>` (samples, default 21), `--warmup <n>` (default 3).
+Debug builds print a warning to stderr — always benchmark `--release`.
+
 ## Verification status
 
 - Golden vectors vs mpmath at 80 digits: **0 mismatches**

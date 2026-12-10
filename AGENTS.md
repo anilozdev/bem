@@ -21,6 +21,7 @@ python tests/differential/generate_vectors.py                     # regenerate t
 cargo run --release -p bem-cli -- eval tanh_f32 0.5 -1.25         # prints in/out bit patterns
 cargo run --release -p bem-cli -- audit some_file.py               # exit 1 if findings
 cargo run --release -p bem-cli -- exhaustive tanh_f32 32          # ALL 2^32 f32 patterns; minutes-scale, opt-in only
+cargo run --release -p bem-bench [-- --filter gemm --format csv]  # overhead vs std baselines; ~30s, debug builds warn
 ```
 
 On Windows PowerShell set `$env:PYTHONPATH="python"` instead. The Python suites need the release cdylib built first (`cargo build --release -p bem-ffi`), or set `BEM_LIB`.

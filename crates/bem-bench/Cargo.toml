@@ -1,0 +1,18 @@
+[package]
+name = "bem-bench"
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+license = { workspace = true }
+description = "Zero-dependency performance and overhead benchmarks for bem-core and bem-elem"
+
+[[bin]]
+name = "bem-bench"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+bem-core = { path = "../bem-core" }
+bem-elem = { path = "../bem-elem" }

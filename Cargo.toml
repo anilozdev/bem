@@ -6,6 +6,7 @@ members = [
     "crates/bem-ffi",
     "crates/bem-audit",
     "crates/bem-cli",
+    "crates/bem-bench",
 ]
 
 [workspace.package]

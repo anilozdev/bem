@@ -1,0 +1,168 @@
+//! `bem-elem` scenarios: double-double transcendentals vs std f64
+//! libm over a 4,096-element deterministic array, plus large-magnitude
+//! sin/cos exercising the big-integer (Payne–Hanek) reduction path.
+//!
+//! Rust `std` exposes no `erf`, so its baseline is the classic
+//! Abramowitz–Stegun 7.1.26 polynomial approximation — a pure-`std`
+//! stand-in whose cost is representative of a libm call.
+
+use crate::harness::{compare, should_run, BenchConfig, BenchResult, Rng};
+use bem_elem::{cos_f64, erf_f64, exp_f64, ln_f64, pow_f64, sin_f64, sqrt_f64, tanh_f64};
+
+const ELEMS: usize = 4_096;
+
+/// Abramowitz–Stegun erf approximation (std has no erf baseline).
+fn erf_baseline(x: f64) -> f64 {
+    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let ax = x.abs();
+    let t = 1.0 / (1.0 + 0.327_591_1 * ax);
+    let poly = t
+        * (0.254_829_592
+            + t * (-0.284_496_736
+                + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+    sign * (1.0 - poly * (-ax * ax).exp())
+}
+
+pub fn run_all(config: BenchConfig, filter: Option<&str>) -> Vec<BenchResult> {
+    let mut out = Vec::new();
+    let mut rng = Rng::new(0xE1E1);
+
+    let exp_in = rng.vec_f64(ELEMS, -30.0, 30.0);
+    if should_run(filter, "elem_exp") {
+        row(&mut out, config, "exp", &exp_in, exp_f64, f64::exp);
+    }
+    let ln_in: Vec<f64> = (0..ELEMS)
+        .map(|_| (rng.range_f64(-20.0, 20.0)).exp2())
+        .collect();
+    if should_run(filter, "elem_ln") {
+        row(&mut out, config, "ln", &ln_in, ln_f64, f64::ln);
+    }
+    let trig_in = rng.vec_f64(ELEMS, -100.0, 100.0);
+    if should_run(filter, "elem_sin") {
+        row(&mut out, config, "sin", &trig_in, sin_f64, f64::sin);
+    }
+    if should_run(filter, "elem_cos") {
+        row(&mut out, config, "cos", &trig_in, cos_f64, f64::cos);
+    }
+    let tanh_in = rng.vec_f64(ELEMS, -10.0, 10.0);
+    if should_run(filter, "elem_tanh") {
+        row(&mut out, config, "tanh", &tanh_in, tanh_f64, f64::tanh);
+    }
+    let erf_in = rng.vec_f64(ELEMS, -4.0, 4.0);
+    if should_run(filter, "elem_erf") {
+        row(&mut out, config, "erf", &erf_in, erf_f64, erf_baseline);
+    }
+    let sqrt_in: Vec<f64> = (0..ELEMS)
+        .map(|_| (rng.range_f64(-20.0, 20.0)).exp2())
+        .collect();
+    if should_run(filter, "elem_sqrt") {
+        row(&mut out, config, "sqrt", &sqrt_in, sqrt_f64, f64::sqrt);
+    }
+    if should_run(filter, "elem_pow") {
+        let bases: Vec<f64> = (0..ELEMS)
+            .map(|_| rng.range_f64(-3.0, 3.0).exp2())
+            .collect();
+        let exps = rng.vec_f64(ELEMS, -3.0, 3.0);
+        let baseline = || {
+            bases
+                .iter()
+                .zip(exps.iter())
+                .map(|(x, y)| x.powf(*y))
+                .sum::<f64>()
+        };
+        let bem = || {
+            bases
+                .iter()
+                .zip(exps.iter())
+                .map(|(x, y)| pow_f64(*x, *y))
+                .sum::<f64>()
+        };
+        out.push(compare(
+            config,
+            "elem_pow",
+            &format!("{ELEMS} elems"),
+            ELEMS as u64,
+            ELEMS as u64,
+            ELEMS as u64,
+            baseline,
+            bem,
+        ));
+    }
+    // Large-magnitude sin/cos: Payne–Hanek big-integer reduction path.
+    let large_in: Vec<f64> = (0..ELEMS)
+        .map(|_| {
+            let mag = rng.range_f64(0.5, 1.5) * 1e30;
+            if rng.unit() < 0.5 {
+                -mag
+            } else {
+                mag
+            }
+        })
+        .collect();
+    if should_run(filter, "elem_sin_large") {
+        row(
+            &mut out,
+            config,
+            "sin_large_1e30",
+            &large_in,
+            sin_f64,
+            f64::sin,
+        );
+    }
+    if should_run(filter, "elem_cos_large") {
+        row(
+            &mut out,
+            config,
+            "cos_large_1e30",
+            &large_in,
+            cos_f64,
+            f64::cos,
+        );
+    }
+    out
+}
+
+fn row(
+    out: &mut Vec<BenchResult>,
+    config: BenchConfig,
+    label: &str,
+    inputs: &[f64],
+    bem_fn: fn(f64) -> f64,
+    std_fn: fn(f64) -> f64,
+) {
+    let baseline = || inputs.iter().map(|x| std_fn(*x)).sum::<f64>();
+    let bem = || inputs.iter().map(|x| bem_fn(*x)).sum::<f64>();
+    out.push(compare(
+        config,
+        &format!("elem_{label}"),
+        &format!("{ELEMS} elems"),
+        ELEMS as u64,
+        ELEMS as u64,
+        ELEMS as u64,
+        baseline,
+        bem,
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erf_baseline_approx_matches_bem() {
+        for x in [-2.0f64, -0.5, 0.0, 0.25, 1.0, 2.5] {
+            let approx = erf_baseline(x);
+            let exact = erf_f64(x);
+            assert!((approx - exact).abs() < 2e-6, "x={x} {approx} vs {exact}");
+        }
+    }
+
+    #[test]
+    fn loguniform_inputs_positive() {
+        let mut rng = Rng::new(3);
+        let vals: Vec<f64> = (0..128)
+            .map(|_| rng.range_f64(-20.0, 20.0).exp2())
+            .collect();
+        assert!(vals.iter().all(|v| *v > 0.0 && v.is_finite()));
+    }
+}
