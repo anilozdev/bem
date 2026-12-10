@@ -72,13 +72,19 @@ fn atanh_horner_two(z: DD) -> DD {
 /// Geometric mantissa table for ln: grid points `2^(j/32)`,
 /// j = −16..16, with their DD logs and boundary thresholds
 /// (f64 midpoints in log scale) for nearest-point selection.
-struct LnTable {
+#[allow(dead_code)] // split fields are read only by simd_ln (AVX-512)
+pub(crate) struct LnTable {
     ln: [DD; 33],
     m1: [DD; 33],
     thresh: [f64; 32],
+    // Split hi/lo components for vector gathers in simd_ln.
+    pub(crate) ln_hi: [f64; 33],
+    pub(crate) ln_lo: [f64; 33],
+    pub(crate) m1_hi: [f64; 33],
+    pub(crate) m1_lo: [f64; 33],
 }
 
-fn ln_table() -> &'static LnTable {
+pub(crate) fn ln_table() -> &'static LnTable {
     static TABLE: std::sync::OnceLock<LnTable> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         let mut ln = [DD::ZERO; 33];
@@ -96,7 +102,31 @@ fn ln_table() -> &'static LnTable {
             let frac = (idx as i32 - 16) as f64 * 0.03125 + 0.015625;
             *slot = crate::exp::exp_dd(ln2_dd().mul_f64(frac)).to_f64();
         }
-        LnTable { ln, m1, thresh }
+        let mut ln_hi = [0.0f64; 33];
+        let mut ln_lo = [0.0f64; 33];
+        let mut m1_hi = [0.0f64; 33];
+        let mut m1_lo = [0.0f64; 33];
+        for idx in 0..33 {
+            if let (Some(lh), Some(ll)) = (ln_hi.get_mut(idx), ln_lo.get_mut(idx)) {
+                let v = ln.get(idx).copied().unwrap_or(DD::ZERO);
+                *lh = v.hi;
+                *ll = v.lo;
+            }
+            if let (Some(mh), Some(ml)) = (m1_hi.get_mut(idx), m1_lo.get_mut(idx)) {
+                let v = m1.get(idx).copied().unwrap_or(DD::ONE);
+                *mh = v.hi;
+                *ml = v.lo;
+            }
+        }
+        LnTable {
+            ln,
+            m1,
+            thresh,
+            ln_hi,
+            ln_lo,
+            m1_hi,
+            m1_lo,
+        }
     })
 }
 
