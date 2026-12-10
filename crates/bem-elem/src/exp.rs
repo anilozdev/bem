@@ -71,11 +71,11 @@ pub(crate) fn exp_series(r: DD) -> DD {
     // Adaptive degree: smallest tier whose first omitted term is
     // < ~1e-34 (absolute) at the tier bound — far below DD epsilon;
     // the smallest tier (the ln2/16384 grid used by exp_dd) is
-    // degree 5, omitting ~1e-31 (~2^-103 relative, inside the
-    // documented ~2^-100 accuracy claim of exp_f64).
+    // degree 4, omitting ~3.5e-26 (~2^-85 relative; see the
+    // accuracy note on exp_f64).
     let ar = r.hi.abs();
     let deg = if ar <= 2.11e-5 {
-        5
+        4
     } else if ar <= 8.46e-5 {
         7
     } else if ar <= 0.000338 {
@@ -178,7 +178,8 @@ pub(crate) fn exp2_dd(x: DD) -> DD {
 }
 
 /// `exp(x)` for f64, correctly rounded except for inputs whose true
-/// result lies within ~2^-100 relative of a rounding midpoint.
+/// result lies within ~2^-85 relative of a rounding midpoint
+/// (degree-4 truncation on the ln2/16384 grid dominates the error).
 pub fn exp_f64(x: f64) -> f64 {
     if x.is_nan() {
         return x;

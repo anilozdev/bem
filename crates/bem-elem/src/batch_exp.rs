@@ -30,12 +30,12 @@ fn exp_batch4(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
     let (k2, r2) = reduce(x2);
     let (k3, r3) = reduce(x3);
     let coeffs = factorial_reciprocals();
-    let top = coeffs.get(5).copied().unwrap_or(DD::ONE);
+    let top = coeffs.get(4).copied().unwrap_or(DD::ONE);
     let (mut p0, mut e0) = (top.hi, top.lo);
     let (mut p1, mut e1) = (top.hi, top.lo);
     let (mut p2, mut e2) = (top.hi, top.lo);
     let (mut p3, mut e3) = (top.hi, top.lo);
-    for coeff in coeffs.get(..5).unwrap_or(&[]).iter().rev() {
+    for coeff in coeffs.get(..4).unwrap_or(&[]).iter().rev() {
         let (prod, pi) = crate::dd::two_prod(p0, r0.hi);
         let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
         e0 = e0 * r0.hi + pi;

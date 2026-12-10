@@ -74,7 +74,7 @@ pub(crate) unsafe fn dd_mul_f64_512(hi: __m512d, lo: __m512d, b: __m512d) -> (__
 
 /// Packed DD `exp` core: DD result (hi, lo) for packed DD inputs,
 /// mirroring scalar `exp_dd` operation sequences (ln2/16384 grid,
-/// degree-5 compensated series, turn table, power-of-two scale).
+/// degree-4 compensated series, turn table, power-of-two scale).
 /// Used by batch exp (lo = 0) and by batch erf for `exp(-z)`.
 #[cfg(target_feature = "avx512f")]
 #[target_feature(enable = "avx512f,fma")]
@@ -103,11 +103,11 @@ pub(crate) unsafe fn exp8_dd512(
         _mm512_sub_pd(zero, prod_hi),
         _mm512_sub_pd(zero, prod_lo),
     );
-    // Compensated Horner at r.hi, degree 5 (|r| <= ln2/32768).
-    let top = coeffs.get(5).copied().unwrap_or(DD::ONE);
+    // Compensated Horner at r.hi, degree 4 (|r| <= ln2/32768).
+    let top = coeffs.get(4).copied().unwrap_or(DD::ONE);
     let mut p = _mm512_set1_pd(top.hi);
     let mut e = _mm512_set1_pd(top.lo);
-    for coeff in coeffs.get(..5).unwrap_or(&[]).iter().rev() {
+    for coeff in coeffs.get(..4).unwrap_or(&[]).iter().rev() {
         let (prod, pi) = two_prod512(p, r_hi);
         let (s, sg) = two_sum512(prod, _mm512_set1_pd(coeff.hi));
         e = _mm512_add_pd(_mm512_mul_pd(e, r_hi), pi);
