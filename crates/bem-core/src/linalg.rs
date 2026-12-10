@@ -39,13 +39,13 @@ fn transpose_b<T: Red>(b: &[T], k: usize, n: usize) -> Vec<T> {
 /// columns through the transposed layout.
 fn blocked_b16<T: Red>(b: &[T], k: usize, n: usize) -> Vec<T> {
     let nblocks = n / 16;
-    let mut blocked = vec![T::zero(); nblocks * k * 16];
-    for (t, b_row) in b.chunks_exact(n).enumerate() {
-        for (blk, b_seg) in b_row.as_chunks::<16>().0.iter().enumerate() {
-            let start = (blk * k + t) * 16;
-            if let Some(dest) = blocked.get_mut(start..start + 16) {
-                dest.copy_from_slice(b_seg);
-            }
+    // Append segments in blocked order directly (single write
+    // pass; every element is written exactly once).
+    let mut blocked = Vec::with_capacity(nblocks * k * 16);
+    for blk in 0..nblocks {
+        for b_row in b.chunks_exact(n) {
+            let seg = b_row.get(blk * 16..blk * 16 + 16).unwrap_or(&[]);
+            blocked.extend_from_slice(seg);
         }
     }
     blocked
