@@ -171,6 +171,9 @@ fn gemm_row_block16_inner<const SEP: bool, T: Red>(
         scratch.clear();
     }
     let n_leaves = k.div_ceil(LEAF_BLOCK);
+    // One/two-leaf fast path: keep partials in locals and combine
+    // directly (same adjacent pairing as the scratch tree).
+    let mut first = [T::zero(); 16];
     for leaf in 0..n_leaves {
         let start = leaf * LEAF_BLOCK;
         let end = (start + LEAF_BLOCK).min(k);
@@ -194,16 +197,46 @@ fn gemm_row_block16_inner<const SEP: bool, T: Red>(
                 _ => update_lane16::<SEP, T>(&mut l3, a, &bvals),
             }
         }
+        let mut partials = [T::zero(); 16];
         for cell in 0..16 {
             let get = |lane_arr: &[T; 16]| lane_arr.get(cell).copied().unwrap_or_else(T::zero);
             let partial = get(&l0).add(get(&l1)).add(get(&l2).add(get(&l3)));
-            if let Some(scratch) = scratches.get_mut(cell) {
-                scratch.push(partial);
+            if let Some(slot) = partials.get_mut(cell) {
+                *slot = partial;
+            }
+        }
+        if n_leaves <= 2 {
+            if leaf == 0 {
+                first = partials;
+            } else {
+                for (idx2, cell) in c_cells.iter_mut().enumerate() {
+                    let f = first.get(idx2).copied().unwrap_or_else(T::zero);
+                    let p = partials.get(idx2).copied().unwrap_or_else(T::zero);
+                    *cell = f.add(p);
+                }
+            }
+        } else {
+            for (scratch, partial) in scratches.iter_mut().zip(partials.iter()) {
+                scratch.push(*partial);
             }
         }
     }
-    for (cell, scratch) in c_cells.iter_mut().zip(scratches.iter_mut()) {
-        *cell = scratch.combine_in_place();
+    if n_leaves == 1 {
+        for (cell, &p) in c_cells.iter_mut().zip(first.iter()) {
+            *cell = p;
+        }
+        return;
+    }
+    if n_leaves == 0 {
+        for cell in c_cells.iter_mut() {
+            *cell = T::zero();
+        }
+        return;
+    }
+    if n_leaves > 2 {
+        for (cell, scratch) in c_cells.iter_mut().zip(scratches.iter_mut()) {
+            *cell = scratch.combine_in_place();
+        }
     }
 }
 
