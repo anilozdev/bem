@@ -8,8 +8,8 @@
 
 use crate::harness::{compare, should_run, BenchConfig, BenchResult, Rng};
 use bem_elem::{
-    cos_f64, erf_f64, erf_f64_batch, exp_f64, exp_f64_batch, ln_f64, ln_f64_batch, pow_f64,
-    sin_f64, sqrt_f64, tanh_f64,
+    cos_f64, cos_f64_batch, erf_f64, erf_f64_batch, exp_f64, exp_f64_batch, ln_f64, ln_f64_batch,
+    pow_f64, sin_f64, sin_f64_batch, sqrt_f64, tanh_f64,
 };
 
 const ELEMS: usize = 4_096;
@@ -82,6 +82,42 @@ pub fn run_all(config: BenchConfig, filter: Option<&str>) -> Vec<BenchResult> {
     }
     if should_run(filter, "elem_cos") {
         row(&mut out, config, "cos", &trig_in, cos_f64, f64::cos);
+    }
+    if should_run(filter, "elem_sin_batch") {
+        let mut sin_out = vec![0.0f64; ELEMS];
+        let baseline = || trig_in.iter().map(|x| x.sin()).sum::<f64>();
+        let bem = || {
+            sin_f64_batch(&trig_in, &mut sin_out);
+            sin_out.iter().sum::<f64>()
+        };
+        out.push(compare(
+            config,
+            "elem_sin_batch",
+            &format!("{ELEMS} elems"),
+            ELEMS as u64,
+            ELEMS as u64,
+            ELEMS as u64,
+            baseline,
+            bem,
+        ));
+    }
+    if should_run(filter, "elem_cos_batch") {
+        let mut cos_out = vec![0.0f64; ELEMS];
+        let baseline = || trig_in.iter().map(|x| x.cos()).sum::<f64>();
+        let bem = || {
+            cos_f64_batch(&trig_in, &mut cos_out);
+            cos_out.iter().sum::<f64>()
+        };
+        out.push(compare(
+            config,
+            "elem_cos_batch",
+            &format!("{ELEMS} elems"),
+            ELEMS as u64,
+            ELEMS as u64,
+            ELEMS as u64,
+            baseline,
+            bem,
+        ));
     }
     let tanh_in = rng.vec_f64(ELEMS, -10.0, 10.0);
     if should_run(filter, "elem_tanh") {

@@ -17,6 +17,7 @@ mod exp;
 mod ln_batch;
 mod log_pow;
 mod trig;
+mod trig_batch;
 mod trig_series;
 
 pub use batch_exp::exp_f64_batch;
@@ -27,3 +28,4 @@ pub use log_pow::{ln_f32, ln_f64, log2_f32, log2_f64, pow_f32, pow_f64, sqrt_f32
 pub use trig::{
     cos_f32, cos_f64, erf_f32, erf_f64, sin_cos_f64, sin_f32, sin_f64, tanh_f32, tanh_f64,
 };
+pub use trig_batch::{cos_f64_batch, sin_f64_batch};

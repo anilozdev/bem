@@ -47,7 +47,7 @@ pub(crate) fn cos_series_estrin(r: DD) -> DD {
     estrin_poly(z, |k| coeffs.get(2 * k).copied().unwrap_or(DD::ZERO))
 }
 
-fn sin_coeffs() -> &'static [DD] {
+pub(crate) fn sin_coeffs() -> &'static [DD] {
     static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
     TABLE.get_or_init(|| {
         let f = factorial_reciprocals();
@@ -57,7 +57,7 @@ fn sin_coeffs() -> &'static [DD] {
     })
 }
 
-fn cos_coeffs() -> &'static [DD] {
+pub(crate) fn cos_coeffs() -> &'static [DD] {
     static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
     TABLE.get_or_init(|| {
         let f = factorial_reciprocals();
@@ -67,7 +67,7 @@ fn cos_coeffs() -> &'static [DD] {
     })
 }
 
-fn sin_deriv_coeffs() -> &'static [DD] {
+pub(crate) fn sin_deriv_coeffs() -> &'static [DD] {
     static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
     TABLE.get_or_init(|| {
         let c = sin_coeffs();
@@ -82,7 +82,7 @@ fn sin_deriv_coeffs() -> &'static [DD] {
     })
 }
 
-fn cos_deriv_coeffs() -> &'static [DD] {
+pub(crate) fn cos_deriv_coeffs() -> &'static [DD] {
     static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
     TABLE.get_or_init(|| {
         let c = cos_coeffs();
@@ -100,7 +100,7 @@ fn cos_deriv_coeffs() -> &'static [DD] {
 /// Compensated-Horner sin on the reduced interval (non-FMA targets):
 /// `P(z)` at `z.hi` plus the derivative correction for `z.lo`, where
 /// `z = -r²` in DD. Accurate to a few DD ulps (fingerprint-verified).
-fn trig_deg(ar: f64) -> usize {
+pub(crate) fn trig_deg(ar: f64) -> usize {
     if ar <= 0.25 {
         11
     } else if ar <= 0.5 {

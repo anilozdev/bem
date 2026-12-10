@@ -80,6 +80,7 @@ fn exp_batch4(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
 /// accumulators, identical per-lane operation order to the scalar
 /// path, so the compiler can pack lanes into 512-bit vectors.
 #[cfg(target_feature = "avx512f")]
+#[allow(clippy::too_many_arguments)]
 fn exp_batch8(x0: f64, x1: f64, x2: f64, x3: f64, x4: f64, x5: f64, x6: f64, x7: f64) -> [f64; 8] {
     let ln2 = ln2_dd();
     let inv_hi = inv_ln2_dd().hi;

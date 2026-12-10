@@ -175,6 +175,24 @@ pub unsafe extern "C" fn bem_exp_f64_buf(ptr: *mut f64, len: usize) {
     batch_buf(ptr, len, bem_elem::exp_f64_batch);
 }
 
+/// In-place batch `sin` over `len` f64 values.
+///
+/// # Safety
+/// Crate-level pointer contract.
+#[no_mangle]
+pub unsafe extern "C" fn bem_sin_f64_buf(ptr: *mut f64, len: usize) {
+    batch_buf(ptr, len, bem_elem::sin_f64_batch);
+}
+
+/// In-place batch `cos` over `len` f64 values.
+///
+/// # Safety
+/// Crate-level pointer contract.
+#[no_mangle]
+pub unsafe extern "C" fn bem_cos_f64_buf(ptr: *mut f64, len: usize) {
+    batch_buf(ptr, len, bem_elem::cos_f64_batch);
+}
+
 /// In-place batch `ln` over `len` f64 values.
 ///
 /// # Safety
