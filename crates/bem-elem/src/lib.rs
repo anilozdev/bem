@@ -14,6 +14,8 @@ mod bigint;
 mod bigint32;
 mod cody_waite;
 mod dd;
+#[cfg(test)]
+mod dd_parity_tests;
 mod erf;
 mod exp;
 mod ln_batch;

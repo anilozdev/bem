@@ -18,10 +18,10 @@ pub(crate) struct DD {
     pub lo: f64,
 }
 
-#[cfg(not(target_feature = "fma"))]
+#[cfg(any(not(target_feature = "fma"), test))]
 const SPLITTER: f64 = 134_217_729.0; // 2^27 + 1
 
-#[cfg(not(target_feature = "fma"))]
+#[cfg(any(not(target_feature = "fma"), test))]
 #[inline]
 fn split(a: f64) -> (f64, f64) {
     let c = SPLITTER * a;
@@ -50,22 +50,54 @@ fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
 ///
 /// When the compilation target has a hardware FMA, `e` is computed with
 /// a single fused multiply-add instead of Dekker splitting. Both forms
-/// are error-free transformations of the same exact product, so the
-/// resulting `(p, e)` pair — and therefore every DD result built on
-/// it — is bit-identical either way; only the speed differs.
+/// are error-free transformations of the same exact product on the
+/// domain their callers actually reach (bounded series/reduction
+/// operands), so the resulting `(p, e)` pair — and therefore every DD
+/// result built on it — is bit-identical either way there; only the
+/// speed differs. Outside that domain they can diverge:
+///
+/// * Split overflow: when `|a|` or `|b|` exceeds `MAX / (2^27 + 1)`
+///   (≈ 2^997), `split` overflows to `inf`/`NaN` and the Dekker error
+///   term becomes `NaN`, while the FMA form stays exact for finite
+///   products. No production caller passes operands anywhere near
+///   that magnitude into `two_prod` (series arguments are reduced
+///   to ≲ 36 in magnitude; overflow-product cases still surface as
+///   `inf`/`NaN` in the `hi` word identically).
+/// * Subnormal error terms: when `p` or the exact error is
+///   subnormal, the Dekker error term can differ from the FMA form
+///   by at most one subnormal ulp (5e-324), including a possible
+///   ±0 sign difference on a zero error term.
+///
+/// Both regimes are pinned down by the parity stress suite in
+/// `dd_parity_tests.rs`; neither is reachable from the bounded
+/// ranges above with operands that keep the product normal.
+#[cfg(any(target_feature = "fma", test))]
+#[inline]
+pub(crate) fn two_prod_fma(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    (p, a.mul_add(b, -p))
+}
+
+/// Dekker splitting form of `two_prod` (see the domain note there).
+#[cfg(any(not(target_feature = "fma"), test))]
+#[inline]
+pub(crate) fn two_prod_dekker(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    let (ah, al) = split(a);
+    let (bh, bl) = split(b);
+    let e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+    (p, e)
+}
+
 #[inline]
 pub(crate) fn two_prod(a: f64, b: f64) -> (f64, f64) {
-    let p = a * b;
     #[cfg(target_feature = "fma")]
     {
-        (p, a.mul_add(b, -p))
+        two_prod_fma(a, b)
     }
     #[cfg(not(target_feature = "fma"))]
     {
-        let (ah, al) = split(a);
-        let (bh, bl) = split(b);
-        let e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
-        (p, e)
+        two_prod_dekker(a, b)
     }
 }
 
