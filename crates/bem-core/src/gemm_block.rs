@@ -132,3 +132,96 @@ pub(crate) fn gemm_row_block4<T: Red>(
         *cell = scratch.combine_in_place();
     }
 }
+
+/// Load sixteen consecutive values (zero-padded) — the compiler
+/// folds this into vector loads when the slice is contiguous.
+fn next16<T: Red>(slice: &[T]) -> [T; 16] {
+    let mut it = slice.iter();
+    std::array::from_fn(|_| it.next().copied().unwrap_or_else(T::zero))
+}
+
+/// One lane accumulator row over sixteen cells: `acc[c] mac= a·b[c]`.
+fn update_lane16<const SEP: bool, T: Red>(acc: &mut [T; 16], a: T, b: &[T; 16]) {
+    for (slot, bv) in acc.iter_mut().zip(b.iter()) {
+        *slot = if SEP {
+            a.mac_sep(*bv, *slot)
+        } else {
+            a.mac_fma(*bv, *slot)
+        };
+    }
+}
+
+/// Width-16 GEMM micro-kernel: one row of `A` times sixteen columns
+/// whose `Bᵀ` rows are packed in blocked layout
+/// `[t][cell]` (`bt_block` has `k·16` elements, element `t·16+c`
+/// is `B[t][col0+c]`). Per cell the operation sequence is exactly
+/// the fixed-tree order (leaf lanes `j, j+4, ...`, combine
+/// `(l0+l1)+(l2+l3)`, adjacent-pair tree), so results are
+/// bit-identical to the per-cell kernel. The sixteen cells are
+/// independent array lanes, letting the compiler pack each lane
+/// row's MACs into a single SIMD register on wide targets.
+fn gemm_row_block16_inner<const SEP: bool, T: Red>(
+    a_row: &[T],
+    bt_block: &[T],
+    c_cells: &mut [T],
+    scratches: &mut [ReductionScratch<T>; 16],
+    k: usize,
+) {
+    for scratch in scratches.iter_mut() {
+        scratch.clear();
+    }
+    let n_leaves = k.div_ceil(LEAF_BLOCK);
+    for leaf in 0..n_leaves {
+        let start = leaf * LEAF_BLOCK;
+        let end = (start + LEAF_BLOCK).min(k);
+        let a_leaf = a_row.get(start..end).unwrap_or(&[]);
+        let bt_leaf = bt_block.get(start * 16..end * 16).unwrap_or(&[]);
+        let mut l0 = [T::zero(); 16];
+        let mut l1 = [T::zero(); 16];
+        let mut l2 = [T::zero(); 16];
+        let mut l3 = [T::zero(); 16];
+        for ((idx, av), bchunk) in a_leaf
+            .iter()
+            .enumerate()
+            .zip(bt_leaf.as_chunks::<16>().0.iter())
+        {
+            let a = *av;
+            let bvals = next16(bchunk);
+            match idx % 4 {
+                0 => update_lane16::<SEP, T>(&mut l0, a, &bvals),
+                1 => update_lane16::<SEP, T>(&mut l1, a, &bvals),
+                2 => update_lane16::<SEP, T>(&mut l2, a, &bvals),
+                _ => update_lane16::<SEP, T>(&mut l3, a, &bvals),
+            }
+        }
+        for cell in 0..16 {
+            let get = |lane_arr: &[T; 16]| lane_arr.get(cell).copied().unwrap_or_else(T::zero);
+            let partial = get(&l0).add(get(&l1)).add(get(&l2).add(get(&l3)));
+            if let Some(scratch) = scratches.get_mut(cell) {
+                scratch.push(partial);
+            }
+        }
+    }
+    for (cell, scratch) in c_cells.iter_mut().zip(scratches.iter_mut()) {
+        *cell = scratch.combine_in_place();
+    }
+}
+
+/// Dispatch on `mode` once per row block (not per element).
+pub(crate) fn gemm_row_block16<T: Red>(
+    a_row: &[T],
+    bt_block: &[T],
+    c_cells: &mut [T],
+    scratches: &mut [ReductionScratch<T>; 16],
+    k: usize,
+    mode: ReductionMode,
+) {
+    match mode {
+        ReductionMode::StrictSep => {
+            gemm_row_block16_inner::<true, T>(a_row, bt_block, c_cells, scratches, k)
+        }
+        ReductionMode::StrictFma => {
+            gemm_row_block16_inner::<false, T>(a_row, bt_block, c_cells, scratches, k)
+        }
+    }
+}

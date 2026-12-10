@@ -32,6 +32,25 @@ fn transpose_b<T: Red>(b: &[T], k: usize, n: usize) -> Vec<T> {
     b_t
 }
 
+/// Pack full 16-column blocks of row-major `k x n` matrix `b` into
+/// blocked layout `[block][t][cell]` (element `t·16+c` of a block is
+/// `b[t][block·16+c]`), for `gemm_row_block16`. Only complete
+/// 16-column blocks are packed; the caller handles the remainder
+/// columns through the transposed layout.
+fn blocked_b16<T: Red>(b: &[T], k: usize, n: usize) -> Vec<T> {
+    let nblocks = n / 16;
+    let mut blocked = vec![T::zero(); nblocks * k * 16];
+    for (t, b_row) in b.chunks_exact(n).enumerate() {
+        for (blk, b_seg) in b_row.as_chunks::<16>().0.iter().enumerate() {
+            let start = (blk * k + t) * 16;
+            if let Some(dest) = blocked.get_mut(start..start + 16) {
+                dest.copy_from_slice(b_seg);
+            }
+        }
+    }
+    blocked
+}
+
 fn gemm_impl<T: Red>(
     a: &[T],
     b: &[T],
@@ -48,16 +67,48 @@ fn gemm_impl<T: Red>(
     if k == 0 {
         return vec![T::zero(); m * n];
     }
-    let b_t = transpose_b(b, k, n);
+    // The width-4 SLP kernel wins on baseline (SSE2-class) targets;
+    // with AVX2/AVX-512 available the width-16 blocked kernel packs
+    // sixteen cells per register row. Both paths (and the per-cell
+    // fallback for remainders) are bit-identical; this only chooses
+    // codegen shape.
+    let use_block4 = !cfg!(target_feature = "avx2") && !cfg!(target_feature = "avx512f");
+    let use_block16 = !use_block4 && n >= 16;
+    let has_remainder = !use_block16 || !n.is_multiple_of(16);
+    let b_t = if has_remainder {
+        transpose_b(b, k, n)
+    } else {
+        Vec::new()
+    };
+    let blocked = if use_block16 {
+        blocked_b16(b, k, n)
+    } else {
+        Vec::new()
+    };
     let mut c = vec![T::zero(); m * n];
     let mut scratches: [ReductionScratch<T>; 4] = std::array::from_fn(|_| ReductionScratch::new());
-    // The width-4 SLP kernel wins on baseline (SSE2-class) targets;
-    // with AVX2/AVX-512 available the per-cell kernel vectorizes over
-    // the contraction index instead and is faster. Both paths are
-    // bit-identical; this only chooses codegen shape.
-    let use_block4 = !cfg!(target_feature = "avx2") && !cfg!(target_feature = "avx512f");
+    let mut scratches16: [ReductionScratch<T>; 16] =
+        std::array::from_fn(|_| ReductionScratch::new());
     for (a_row, c_row) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
         let mut col = 0usize;
+        if use_block16 {
+            let mut blk = 0usize;
+            while col + 16 <= n {
+                let bt_block = blocked.get(blk * k * 16..(blk + 1) * k * 16).unwrap_or(&[]);
+                if let Some(c_block) = c_row.get_mut(col..col + 16) {
+                    crate::gemm_block::gemm_row_block16(
+                        a_row,
+                        bt_block,
+                        c_block,
+                        &mut scratches16,
+                        k,
+                        mode,
+                    );
+                }
+                col += 16;
+                blk += 1;
+            }
+        }
         while col + 4 <= n {
             if use_block4 {
                 let bt_block = b_t.get(col * k..(col + 4) * k).unwrap_or(&[]);
