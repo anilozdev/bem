@@ -44,6 +44,7 @@ pub(crate) fn gemm_row_block4<T: Red>(
     let r2 = rows.next().unwrap_or(&[]);
     let r3 = rows.next().unwrap_or(&[]);
     let n_leaves = k.div_ceil(LEAF_BLOCK);
+    let mut first = [T::zero(); 4];
     for leaf in 0..n_leaves {
         let start = leaf * LEAF_BLOCK;
         let end = (start + LEAF_BLOCK).min(k);
@@ -124,12 +125,40 @@ pub(crate) fn gemm_row_block4<T: Red>(
             c2l0.add(c2l1).add(c2l2.add(c2l3)),
             c3l0.add(c3l1).add(c3l2.add(c3l3)),
         ];
-        for (scratch, partial) in scratches.iter_mut().zip(partials.iter()) {
-            scratch.push(*partial);
+        if n_leaves <= 2 {
+            // One/two-leaf fast path: keep partials in locals and
+            // combine directly (same pairing as the scratch tree).
+            if leaf == 0 {
+                first = partials;
+            } else {
+                for (idx2, cell) in c_cells.iter_mut().enumerate() {
+                    let f = first.get(idx2).copied().unwrap_or_else(T::zero);
+                    let p = partials.get(idx2).copied().unwrap_or_else(T::zero);
+                    *cell = f.add(p);
+                }
+            }
+        } else {
+            for (scratch, partial) in scratches.iter_mut().zip(partials.iter()) {
+                scratch.push(*partial);
+            }
         }
     }
-    for (cell, scratch) in c_cells.iter_mut().zip(scratches.iter_mut()) {
-        *cell = scratch.combine_in_place();
+    if n_leaves == 1 {
+        for (cell, &p) in c_cells.iter_mut().zip(first.iter()) {
+            *cell = p;
+        }
+        return;
+    }
+    if n_leaves == 0 {
+        for cell in c_cells.iter_mut() {
+            *cell = T::zero();
+        }
+        return;
+    }
+    if n_leaves > 2 {
+        for (cell, scratch) in c_cells.iter_mut().zip(scratches.iter_mut()) {
+            *cell = scratch.combine_in_place();
+        }
     }
 }
 
