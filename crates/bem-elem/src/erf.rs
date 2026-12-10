@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 /// `2/sqrt(pi)` in DD, computed once (was previously recomputed —
 /// including a Newton sqrt — on every call).
-fn erf_factor() -> DD {
+pub(crate) fn erf_factor() -> DD {
     static F: OnceLock<DD> = OnceLock::new();
     *F.get_or_init(|| DD::from_f64(2.0).div(crate::dd::pi_dd().sqrt()))
 }
@@ -17,7 +17,7 @@ fn erf_factor() -> DD {
 /// Coefficients `b_n = (-1)^n / (n! (2n+1))` for the Horner form
 /// `erf(x) = (2/sqrt(pi)) · x · Σ b_n (x^2)^n`, built once with the
 /// reference DD division.
-fn erf_coeffs() -> &'static [DD] {
+pub(crate) fn erf_coeffs() -> &'static [DD] {
     static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
     TABLE.get_or_init(|| {
         let mut coeffs = vec![DD::ONE];
@@ -35,7 +35,7 @@ fn erf_coeffs() -> &'static [DD] {
 
 /// Derivative coefficients `(k+1) · b_{k+1}` for the compensated
 /// correction term.
-fn erf_deriv_coeffs() -> &'static [DD] {
+pub(crate) fn erf_deriv_coeffs() -> &'static [DD] {
     static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
     TABLE.get_or_init(|| {
         let c = erf_coeffs();
@@ -87,7 +87,7 @@ pub(crate) fn erf_dd(x: DD) -> DD {
     erf_compensated(x)
 }
 
-#[cfg(target_feature = "fma")]
+#[cfg(all(target_feature = "fma", not(target_feature = "avx512f")))]
 fn erf_batch4(xs: [f64; 4]) -> [f64; 4] {
     let mut it = xs.iter();
     let x0 = it.next().copied().unwrap_or(0.0);
@@ -194,7 +194,9 @@ fn erf_batch4(xs: [f64; 4]) -> [f64; 4] {
 /// Panics if `inputs` and `out` have different lengths.
 pub fn erf_f64_batch(inputs: &[f64], out: &mut [f64]) {
     assert_eq!(inputs.len(), out.len(), "erf_f64_batch length mismatch");
-    #[cfg(target_feature = "fma")]
+    #[cfg(all(target_feature = "fma", target_feature = "avx512f"))]
+    crate::simd_erf::erf_f64_batch_avx512(inputs, out);
+    #[cfg(all(target_feature = "fma", not(target_feature = "avx512f")))]
     erf_batch4_chunks(inputs, out);
     #[cfg(not(target_feature = "fma"))]
     for (x, o) in inputs.iter().zip(out.iter_mut()) {
@@ -202,7 +204,7 @@ pub fn erf_f64_batch(inputs: &[f64], out: &mut [f64]) {
     }
 }
 
-#[cfg(target_feature = "fma")]
+#[cfg(all(target_feature = "fma", not(target_feature = "avx512f")))]
 fn erf_batch4_chunks(inputs: &[f64], out: &mut [f64]) {
     let (in_full, in_rem) = inputs.as_chunks::<4>();
     let (out_full, out_rem) = out.as_chunks_mut::<4>();

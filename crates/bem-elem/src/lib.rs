@@ -3,9 +3,11 @@
 //! evaluated in double-double arithmetic (see `dd.rs`) with
 //! runtime-computed constants, and sin/cos use exact big-integer
 //! argument reduction. `sqrt` is the one exception — IEEE 754 mandates
-//! the hardware operation be correctly rounded. No `unsafe` code.
+//! the hardware operation be correctly rounded. The crate is
+//! `#![deny(unsafe_code)]` except for the isolated, auditable
+//! AVX-512 intrinsics module (`simd_exp.rs`, batch exp only).
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod batch_exp;
 mod bigint;
@@ -16,6 +18,12 @@ mod erf;
 mod exp;
 mod ln_batch;
 mod log_pow;
+#[cfg(target_feature = "avx512f")]
+mod simd_erf;
+#[cfg(target_feature = "avx512f")]
+mod simd_exp;
+#[cfg(target_feature = "avx512f")]
+mod simd_ln;
 mod trig;
 mod trig_batch;
 mod trig_series;
