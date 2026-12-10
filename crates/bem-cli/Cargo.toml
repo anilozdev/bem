@@ -1,0 +1,19 @@
+[package]
+name = "bem-cli"
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+license = { workspace = true }
+description = "ULP diff reporter and adversarial vector generator"
+
+[[bin]]
+name = "bem"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+bem-audit = { path = "../bem-audit" }
+bem-core = { path = "../bem-core" }
+bem-elem = { path = "../bem-elem" }

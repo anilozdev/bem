@@ -1,0 +1,302 @@
+//! Logarithms, powers, and square root.
+//!
+//! `ln` uses exact exponent extraction plus an atanh series in
+//! double-double on `[sqrt(1/2), sqrt(2))`. General `pow` composes
+//! `exp(y * ln(x))` in double-double; small integer exponents use binary
+//! exponentiation in double-double. `sqrt` delegates to the hardware
+//! instruction, which IEEE 754 mandates be correctly rounded.
+
+use crate::dd::{ln2_dd, DD};
+use crate::exp::exp_dd;
+
+const SQRT2: f64 = std::f64::consts::SQRT_2;
+
+/// `ln(x)` in double-double for finite `x > 0`.
+pub(crate) fn ln_dd(x: DD) -> DD {
+    let mut d = x;
+    let mut adj: i32 = 0;
+    // Normalise subnormal hi (inputs are normally from_f64, so this loop
+    // runs at most a few times; it also handles DD values from pow paths).
+    while ((d.hi.to_bits() >> 52) & 0x7ff) == 0 && d.hi != 0.0 {
+        d = d.scale_pow2(52);
+        adj += 52;
+        if adj > 1200 {
+            break;
+        }
+    }
+    let bits = d.hi.to_bits();
+    let field = ((bits >> 52) & 0x7ff) as i32;
+    let e_raw = field - 1023;
+    let m_hi = f64::from_bits((bits & ((1u64 << 52) - 1)) | (1023u64 << 52));
+    let mut m = DD::new(m_hi, crate::dd::mul_pow2(d.lo, -e_raw));
+    let mut e = e_raw - adj;
+    if m.hi > SQRT2 {
+        m = m.scale_pow2(-1);
+        e += 1;
+    }
+    // ln(m) = 2*atanh((m-1)/(m+1))
+    let z = m.sub_f64(1.0).div(m.add_f64(1.0));
+    let ln_m = crate::dd::atanh_series_pub(z).mul_f64(2.0);
+    ln_m.add(ln2_dd().mul_f64(e as f64))
+}
+
+/// `log2(x)` in double-double for finite `x > 0`.
+pub(crate) fn log2_dd(x: DD) -> DD {
+    ln_dd(x).div(ln2_dd())
+}
+
+fn is_integer(y: f64) -> bool {
+    y.is_finite() && y.fract() == 0.0
+}
+
+fn is_odd_integer(y: f64) -> bool {
+    if !is_integer(y) {
+        return false;
+    }
+    let a = y.abs();
+    if a >= 4503599627370496.0 {
+        return false; // >= 2^52: every f64 here is an even integer
+    }
+    ((a as i64) & 1) == 1
+}
+
+fn pow_int_dd(base: DD, exp: i64) -> DD {
+    if exp == 0 {
+        return DD::ONE;
+    }
+    let neg = exp < 0;
+    let mut n = exp.unsigned_abs();
+    let mut result = DD::ONE;
+    let mut b = base;
+    while n > 0 {
+        if n & 1 == 1 {
+            result = result.mul(b);
+        }
+        n >>= 1;
+        if n > 0 {
+            b = b.mul(b);
+        }
+    }
+    if neg {
+        DD::ONE.div(result)
+    } else {
+        result
+    }
+}
+
+/// Core power evaluation in DD. Caller handles the IEEE special cases;
+/// here `x` is finite, nonzero, and `y` finite. Negative `x` requires an
+/// integer `y` (checked by callers).
+fn pow_dd(x: f64, y: f64) -> DD {
+    if is_integer(y) && y.abs() <= 10000.0 {
+        return pow_int_dd(DD::from_f64(x), y as i64);
+    }
+    let mag = exp_dd(ln_dd(DD::from_f64(x.abs())).mul(DD::from_f64(y)));
+    if x < 0.0 && is_odd_integer(y) {
+        mag.neg()
+    } else {
+        mag
+    }
+}
+
+/// Shared special-case handling on f64 values; returns `Some(result)` in
+/// DD form if a special case applies.
+fn pow_special(x: f64, y: f64) -> Option<DD> {
+    if y == 0.0 {
+        return Some(DD::ONE);
+    }
+    if x == 1.0 {
+        return Some(DD::ONE);
+    }
+    if x.is_nan() || y.is_nan() {
+        return Some(DD {
+            hi: f64::NAN,
+            lo: 0.0,
+        });
+    }
+    if x == 0.0 {
+        let odd = x.is_sign_negative() && is_odd_integer(y);
+        if y > 0.0 {
+            return Some(DD {
+                hi: if odd { -0.0 } else { 0.0 },
+                lo: 0.0,
+            });
+        }
+        // y < 0
+        return Some(DD {
+            hi: if odd {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            },
+            lo: 0.0,
+        });
+    }
+    if x < 0.0 && !is_integer(y) {
+        return Some(DD {
+            hi: f64::NAN,
+            lo: 0.0,
+        });
+    }
+    None
+}
+
+/// `ln(x)` for f64.
+pub fn ln_f64(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 {
+        return f64::NAN;
+    }
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x == f64::INFINITY {
+        return f64::INFINITY;
+    }
+    if x == 1.0 {
+        return 0.0;
+    }
+    ln_dd(DD::from_f64(x)).to_f64()
+}
+
+/// `ln(x)` for f32.
+pub fn ln_f32(x: f32) -> f32 {
+    if x.is_nan() || x < 0.0 {
+        return f32::NAN;
+    }
+    if x == 0.0 {
+        return f32::NEG_INFINITY;
+    }
+    if x == f32::INFINITY {
+        return f32::INFINITY;
+    }
+    if x == 1.0 {
+        return 0.0;
+    }
+    ln_dd(DD::from_f64(f64::from(x))).to_f32()
+}
+
+/// `log2(x)` for f64.
+pub fn log2_f64(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 {
+        return f64::NAN;
+    }
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x == f64::INFINITY {
+        return f64::INFINITY;
+    }
+    log2_dd(DD::from_f64(x)).to_f64()
+}
+
+/// `log2(x)` for f32.
+pub fn log2_f32(x: f32) -> f32 {
+    if x.is_nan() || x < 0.0 {
+        return f32::NAN;
+    }
+    if x == 0.0 {
+        return f32::NEG_INFINITY;
+    }
+    if x == f32::INFINITY {
+        return f32::INFINITY;
+    }
+    log2_dd(DD::from_f64(f64::from(x))).to_f32()
+}
+
+/// `pow(x, y)` for f64 following IEEE/C99 special-case rules.
+pub fn pow_f64(x: f64, y: f64) -> f64 {
+    if let Some(special) = pow_special(x, y) {
+        return special.to_f64();
+    }
+    pow_dd(x, y).to_f64()
+}
+
+/// `pow(x, y)` for f32, computed in double-double then rounded once.
+pub fn pow_f32(x: f32, y: f32) -> f32 {
+    let (xf, yf) = (f64::from(x), f64::from(y));
+    if let Some(special) = pow_special(xf, yf) {
+        return special.to_f32();
+    }
+    pow_dd(xf, yf).to_f32()
+}
+
+/// `sqrt(x)` for f64. IEEE 754 requires the hardware square root to be
+/// correctly rounded, so this delegates to it directly.
+pub fn sqrt_f64(x: f64) -> f64 {
+    x.sqrt()
+}
+
+/// `sqrt(x)` for f32 (IEEE-correctly-rounded hardware operation).
+pub fn sqrt_f32(x: f32) -> f32 {
+    x.sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ulp_diff(a: f64, b: f64) -> i64 {
+        (a.to_bits() as i64 - b.to_bits() as i64).abs()
+    }
+
+    #[test]
+    fn ln_known_values() {
+        assert_eq!(ln_f64(1.0).to_bits(), 0.0f64.to_bits());
+        assert!((ln_f64(2.0) - std::f64::consts::LN_2).abs() < 1e-16);
+        assert_eq!(ln_f64(0.0), f64::NEG_INFINITY);
+        assert!(ln_f64(-1.0).is_nan());
+        assert!((log2_f64(1024.0) - 10.0).abs() < 1e-13);
+        assert_eq!(log2_f32(8.0), 3.0);
+        assert_eq!(ln_f32(1.0).to_bits(), 0.0f32.to_bits());
+    }
+
+    #[test]
+    fn ln_matches_std() {
+        for i in 1..400 {
+            let x = (i as f64) * 0.0137 + 1e-6;
+            assert!(ulp_diff(ln_f64(x), x.ln()) <= 1, "ln({x})");
+            assert!(ulp_diff(log2_f64(x), x.log2()) <= 1, "log2({x})");
+            let x32 = x as f32;
+            assert!(
+                (ln_f32(x32).to_bits() as i64 - x32.ln().to_bits() as i64).abs() <= 1,
+                "ln_f32({x32})"
+            );
+        }
+        // Wide dynamic range.
+        for x in [1e-300f64, 1e30, 5e-324, 1.7976931348623157e308] {
+            assert!(ulp_diff(ln_f64(x), x.ln()) <= 1, "ln({x})");
+        }
+    }
+
+    #[test]
+    fn sqrt_correct() {
+        assert_eq!(sqrt_f64(2.0).to_bits(), std::f64::consts::SQRT_2.to_bits());
+        assert_eq!(sqrt_f32(2.0).to_bits(), std::f32::consts::SQRT_2.to_bits());
+        assert!(sqrt_f64(-1.0).is_nan());
+        assert_eq!(sqrt_f64(f64::INFINITY), f64::INFINITY);
+    }
+
+    #[test]
+    fn pow_special_cases() {
+        assert_eq!(pow_f64(0.0, 0.0), 1.0);
+        assert_eq!(pow_f64(1.0, f64::NAN), 1.0);
+        assert_eq!(pow_f64(f64::INFINITY, 0.0), 1.0);
+        assert!(pow_f64(-2.0, 0.5).is_nan());
+        assert_eq!(pow_f64(-0.0, 3.0).to_bits(), (-0.0f64).to_bits());
+        assert_eq!(pow_f64(-0.0, 2.0).to_bits(), 0.0f64.to_bits());
+        assert_eq!(pow_f64(0.0, -2.0), f64::INFINITY);
+        assert_eq!(pow_f64(-0.0, -3.0), f64::NEG_INFINITY);
+        assert_eq!(pow_f32(-0.0f32, 3.0).to_bits(), (-0.0f32).to_bits());
+    }
+
+    #[test]
+    fn pow_general() {
+        assert_eq!(pow_f64(2.0, 10.0), 1024.0);
+        assert_eq!(pow_f64(-2.0, 3.0), -8.0);
+        assert_eq!(pow_f64(-2.0, -2.0), 0.25);
+        for (x, y) in [(2.0f64, 0.5f64), (3.7, -1.3), (0.125, 2.75), (10.0, -0.25)] {
+            assert!(ulp_diff(pow_f64(x, y), x.powf(y)) <= 2, "pow({x},{y})");
+        }
+        assert!((pow_f32(2.0, 0.5) - std::f32::consts::SQRT_2).abs() < 1e-7);
+    }
+}

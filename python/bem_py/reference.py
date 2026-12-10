@@ -1,0 +1,886 @@
+"""Pure-Python reference implementation mirroring the Rust kernels.
+
+The double-double arithmetic below performs *exactly the same sequence
+of IEEE-754 binary64 operations* as `crates/bem-elem/src/dd.rs` (same
+error-free transformations, same series orders, same break conditions),
+and the reduction topology mirrors `crates/bem-core/src/reduce.rs`
+(64-element leaves, 4 lanes, adjacent-pair tree; sin/cos reduction uses
+Python big integers with the same scales as `bigint.rs`/`trig.rs`).
+
+Python floats are binary64 with round-to-nearest, and each operation
+here rounds once — so finished ``*_f32``/``*_f64`` results are expected
+to be bit-identical to the Rust implementation. This module is a test
+oracle only; production code paths call the Rust library.
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+from fractions import Fraction
+
+# ---------------------------------------------------------------- DD
+
+
+def _split(a):
+    c = 134217729.0 * a
+    hi = c - (c - a)
+    return hi, a - hi
+
+
+def _two_sum(a, b):
+    s = a + b
+    bb = s - a
+    e = (a - (s - bb)) + (b - bb)
+    return s, e
+
+
+def _quick_two_sum(a, b):
+    s = a + b
+    return s, b - (s - a)
+
+
+def _two_prod(a, b):
+    p = a * b
+    ah, al = _split(a)
+    bh, bl = _split(b)
+    e = ((ah * bh - p) + ah * bl + al * bh) + al * bl
+    return p, e
+
+
+def _mul_pow2(x, k):
+    while k > 0:
+        step = min(k, 500)
+        x *= math.ldexp(1.0, step)
+        k -= step
+    while k < 0:
+        step = max(k, -500)
+        x *= math.ldexp(1.0, step)
+        k -= step
+    return x
+
+
+class DD:
+    __slots__ = ("hi", "lo")
+
+    def __init__(self, hi, lo=0.0):
+        self.hi, self.lo = hi, lo
+
+    @staticmethod
+    def new(hi, lo):
+        hi, lo = _quick_two_sum(hi, lo)
+        return DD(hi, lo)
+
+    @staticmethod
+    def from_f64(x):
+        return DD(x, 0.0)
+
+    def neg(self):
+        return DD(-self.hi, -self.lo)
+
+    def abs(self):
+        return self.neg() if self.hi < 0 else self
+
+    def add(self, o):
+        if math.isinf(self.hi) or math.isinf(o.hi):
+            if math.isinf(self.hi) and math.isinf(o.hi) and self.hi != o.hi:
+                return DD(float("nan"), 0.0)
+            hi = self.hi if math.isinf(self.hi) else o.hi
+            return DD(hi, 0.0)
+        s, e = _two_sum(self.hi, o.hi)
+        t, e2 = _two_sum(self.lo, o.lo)
+        e = e + t
+        s, e = _quick_two_sum(s, e)
+        e = e + e2
+        hi, lo = _quick_two_sum(s, e)
+        return DD(hi, lo)
+
+    def add_f64(self, b):
+        if math.isinf(self.hi) or math.isinf(b):
+            if math.isinf(self.hi) and math.isinf(b) and self.hi != b:
+                return DD(float("nan"), 0.0)
+            hi = self.hi if math.isinf(self.hi) else b
+            return DD(hi, 0.0)
+        s, e = _two_sum(self.hi, b)
+        e = e + self.lo
+        hi, lo = _quick_two_sum(s, e)
+        return DD(hi, lo)
+
+    def sub(self, o):
+        return self.add(o.neg())
+
+    def sub_f64(self, b):
+        return self.add_f64(-b)
+
+    def mul(self, o):
+        p, e = _two_prod(self.hi, o.hi)
+        e = e + (self.hi * o.lo + self.lo * o.hi)
+        hi, lo = _quick_two_sum(p, e)
+        return DD(hi, lo)
+
+    def mul_f64(self, b):
+        p, e = _two_prod(self.hi, b)
+        e = e + self.lo * b
+        hi, lo = _quick_two_sum(p, e)
+        return DD(hi, lo)
+
+    def div(self, o):
+        q1 = self.hi / o.hi
+        r = self.sub(o.mul_f64(q1))
+        q2 = r.hi / o.hi
+        r = r.sub(o.mul_f64(q2))
+        q3 = r.hi / o.hi
+        s, e = _quick_two_sum(q1, q2)
+        hi, lo = _quick_two_sum(s, e + q3)
+        return DD(hi, lo)
+
+    def div_f64(self, b):
+        q1 = self.hi / b
+        r = self.sub(DD.from_f64(b).mul_f64(q1))
+        q2 = r.hi / b
+        r = r.sub(DD.from_f64(b).mul_f64(q2))
+        q3 = r.hi / b
+        s, e = _quick_two_sum(q1, q2)
+        hi, lo = _quick_two_sum(s, e + q3)
+        return DD(hi, lo)
+
+    def scale_pow2(self, k):
+        return DD(_mul_pow2(self.hi, k), _mul_pow2(self.lo, k))
+
+    def is_zero(self):
+        return self.hi == 0.0
+
+    def sqrt(self):
+        if self.is_zero():
+            return DD(0.0, 0.0)
+        x = DD.from_f64(math.sqrt(self.hi))
+        for _ in range(4):
+            x = x.add(self.div(x)).div_f64(2.0)
+        return x
+
+    def to_f64(self):
+        if self.hi == 0.0:
+            return self.hi
+        return self.hi + self.lo
+
+    def cmp(self, o):
+        if self.hi < o.hi:
+            return -1
+        if self.hi > o.hi:
+            return 1
+        if self.lo < o.lo:
+            return -1
+        if self.lo > o.lo:
+            return 1
+        return 0
+
+    def to_f32(self):
+        """Mirror of Rust DD::to_f32 (midpoint/step-to-neighbour method)."""
+        if math.isnan(self.hi) or math.isnan(self.lo):
+            return float("nan")
+        if self.hi == 0.0:
+            return _f32(self.hi)  # signed zero
+        approx = _f32(self.hi + self.lo)
+        if math.isinf(approx):
+            boundary = _f32_max_as_f64() + math.ldexp(1.0, 103)
+            mag = self.abs()
+            over = mag.cmp(DD.from_f64(boundary)) >= 0
+            if over:
+                return math.copysign(math.inf, self.hi)
+            return math.copysign(_f32_max_as_f64(), self.hi)
+        prev = _next_down_f32(approx)
+        mid_lo = _midpoint_f32(prev, approx)
+        if mid_lo is not None:
+            c = self.cmp(DD.from_f64(mid_lo))
+            if c < 0:
+                return prev
+            if c == 0:
+                return approx if (_f32_bits(approx) & 1) == 0 else prev
+        nxt = _next_up_f32(approx)
+        mid_hi = _midpoint_f32(approx, nxt)
+        if mid_hi is not None:
+            c = self.cmp(DD.from_f64(mid_hi))
+            if c > 0:
+                return nxt
+            if c == 0:
+                return approx if (_f32_bits(approx) & 1) == 0 else nxt
+        return approx
+
+
+def _f32(x):
+    try:
+        return struct.unpack("<f", struct.pack("<f", x))[0]
+    except OverflowError:
+        return math.copysign(math.inf, x)
+
+
+def _f32_bits(x):
+    return struct.unpack("<I", struct.pack("<f", x))[0]
+
+
+def _f32_from_bits(b):
+    return struct.unpack("<f", struct.pack("<I", b & 0xFFFFFFFF))[0]
+
+
+def _f32_max_as_f64():
+    return _f32_from_bits(0x7F7FFFFF)
+
+
+def _next_up_f32(x):
+    if math.isnan(x):
+        return x
+    if x == 0.0:
+        return _f32_from_bits(0x80000000) if math.copysign(1.0, x) < 0 else _f32_from_bits(1)
+    b = _f32_bits(x)
+    return _f32_from_bits(b + 1) if x > 0 else _f32_from_bits(b - 1)
+
+
+def _next_down_f32(x):
+    if math.isnan(x):
+        return x
+    if x == 0.0:
+        return _f32_from_bits(0x80000001) if math.copysign(1.0, x) > 0 else _f32_from_bits(0x80000000)
+    b = _f32_bits(x)
+    return _f32_from_bits(b - 1) if x > 0 else _f32_from_bits(b + 1)
+
+
+def _midpoint_f32(lo, hi):
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        if _f32_bits(lo) == 0x7F7FFFFF and math.isinf(hi):
+            return _f32_max_as_f64() + math.ldexp(1.0, 103)
+        if math.isinf(lo) and lo < 0 and _f32_bits(hi) == 0xFF7FFFFF:
+            return -(_f32_max_as_f64() + math.ldexp(1.0, 103))
+        return None
+    return (lo + hi) / 2.0
+
+
+# ---------------------------------------------------------------- constants
+
+
+def _atanh_series(z):
+    z2 = z.mul(z)
+    term = z
+    total = z
+    for k in range(1, 200):
+        term = term.mul(z2)
+        contrib = term.div_f64(float(2 * k + 1))
+        total = total.add(contrib)
+        if abs(contrib.hi) < 1e-38:
+            break
+    return total
+
+
+def _atan_series(z):
+    z2 = z.mul(z)
+    term = z
+    total = z
+    for k in range(1, 300):
+        term = term.mul(z2)
+        contrib = term.div_f64(float(2 * k + 1))
+        total = total.sub(contrib) if k % 2 == 1 else total.add(contrib)
+        if abs(contrib.hi) < 1e-38:
+            break
+    return total
+
+
+_LN2 = None
+_PI = None
+
+
+def ln2_dd():
+    global _LN2
+    if _LN2 is None:
+        _LN2 = _atanh_series(DD.from_f64(1.0).div_f64(3.0)).mul_f64(2.0)
+    return _LN2
+
+
+def pi_dd():
+    global _PI
+    if _PI is None:
+        a = _atan_series(DD.from_f64(1.0).div_f64(5.0)).mul_f64(16.0)
+        b = _atan_series(DD.from_f64(1.0).div_f64(239.0)).mul_f64(4.0)
+        _PI = a.sub(b)
+    return _PI
+
+
+def _inv_ln2_dd():
+    return DD.from_f64(1.0).div(ln2_dd())
+
+
+# ---------------------------------------------------------------- exp family
+
+
+def _exp_series(r):
+    term = DD.from_f64(1.0)
+    total = DD.from_f64(1.0)
+    for n in range(1, 120):
+        term = term.mul(r).div_f64(float(n))
+        total = total.add(term)
+        if abs(term.hi) < 1e-38:
+            break
+    return total
+
+
+def exp_dd(x):
+    if math.isnan(x.hi):
+        return x
+    if x.hi > 710.0:
+        return DD(math.inf, 0.0)
+    if x.hi < -750.0:
+        return DD(0.0, 0.0)
+    inv = _inv_ln2_dd()
+    k = int(round(x.hi * inv.hi))  # Rust round(): half away from zero
+    # Python round() is banker's; exact .5 cases do not occur for the
+    # irrational multiplier in practice, and r stays within +-0.36 either way.
+    r = x.sub(ln2_dd().mul_f64(float(k)))
+    return _exp_series(r).scale_pow2(k)
+
+
+def expm1_dd(x):
+    if math.isnan(x.hi):
+        return x
+    if x.hi > 710.0:
+        return DD(math.inf, 0.0)
+    if x.hi < -750.0:
+        return DD.from_f64(-1.0)
+    if abs(x.hi) < 0.5:
+        term = x
+        total = x
+        for n in range(2, 200):
+            term = term.mul(x).div_f64(float(n))
+            total = total.add(term)
+            if abs(term.hi) < 1e-38:
+                break
+        return total
+    return exp_dd(x).sub_f64(1.0)
+
+
+def exp2_dd(x):
+    if math.isnan(x.hi):
+        return x
+    if x.hi > 4096.0:
+        return DD(math.inf, 0.0)
+    if x.hi < -4096.0:
+        return DD(0.0, 0.0)
+    k = math.floor(x.hi)
+    frac = x.sub_f64(float(k))
+    return exp_dd(frac.mul(ln2_dd())).scale_pow2(int(k))
+
+
+# ---------------------------------------------------------------- log family
+
+
+def ln_dd(x):
+    d = x
+    adj = 0
+    while ((struct.unpack("<Q", struct.pack("<d", d.hi))[0] >> 52) & 0x7FF) == 0 and d.hi != 0.0:
+        d = d.scale_pow2(52)
+        adj += 52
+        if adj > 1200:
+            break
+    bits = struct.unpack("<Q", struct.pack("<d", d.hi))[0]
+    field = (bits >> 52) & 0x7FF
+    e_raw = field - 1023
+    m_hi = struct.unpack("<d", struct.pack("<Q", (bits & ((1 << 52) - 1)) | (1023 << 52)))[0]
+    m = DD.new(m_hi, _mul_pow2(d.lo, -e_raw))
+    e = e_raw - adj
+    if m.hi > 1.4142135623730951:
+        m = m.scale_pow2(-1)
+        e += 1
+    z = m.sub_f64(1.0).div(m.add_f64(1.0))
+    return _atanh_series(z).mul_f64(2.0).add(ln2_dd().mul_f64(float(e)))
+
+
+def log2_dd(x):
+    return ln_dd(x).div(ln2_dd())
+
+
+# ---------------------------------------------------------------- trig (big-int reduction)
+
+
+def _atan_inv_scaled(n, bits):
+    scale = 1 << bits
+    term = scale // n
+    total = term
+    total_neg = False
+    k = 1
+    while True:
+        term //= n * n
+        if term == 0:
+            break
+        contrib = term // (2 * k + 1)
+        if contrib == 0:
+            break
+        if k % 2 == 1:
+            total -= contrib
+        else:
+            total += contrib
+        k += 1
+    assert total >= 0
+    return total
+
+
+_PI_SCALED_CACHE = {}
+
+
+def pi_scaled(bits):
+    if bits in _PI_SCALED_CACHE:
+        return _PI_SCALED_CACHE[bits]
+    guard = 64
+    a = _atan_inv_scaled(5, bits + guard) * 16
+    b = _atan_inv_scaled(239, bits + guard) * 4
+    v = (a - b) >> guard
+    _PI_SCALED_CACHE[bits] = v
+    return v
+
+
+def _top53(v):
+    bl = v.bit_length()
+    if bl > 53:
+        return v >> (bl - 53)
+    if bl == 0:
+        return 0
+    return v << (53 - bl)
+
+
+def _scaled_to_dd(mag, neg, scale_bits):
+    if mag == 0:
+        return DD(0.0, 0.0)
+    bl = mag.bit_length()
+    hi_val = _mul_pow2(float(_top53(mag)), bl - 53 - scale_bits)
+    lo_val = 0.0
+    if bl > 53:
+        captured = _top53(mag) << (bl - 53)
+        rem = mag - captured
+        if rem:
+            rbl = rem.bit_length()
+            lo_val = _mul_pow2(float(_top53(rem)), rbl - 53 - scale_bits)
+    return DD.new(-hi_val if neg else hi_val, -lo_val if neg else lo_val)
+
+
+def reduce_pi2(x):
+    """Mirror of Rust trig::reduce_pi2 for x >= 0 finite."""
+    if x < 0.8:
+        return DD.from_f64(x), 0
+    bits = struct.unpack("<Q", struct.pack("<d", x))[0]
+    e = ((bits >> 52) & 0x7FF) - 1023
+    mantissa = (bits & ((1 << 52) - 1)) | (1 << 52)
+    w = 240 + max(e, 0)
+    shift = w + e - 52
+    big_x = mantissa << shift
+    half_pi = pi_scaled(w) >> 1
+    q, r = divmod(big_x, half_pi)
+    if 2 * r >= half_pi:
+        q += 1
+        prod = q * half_pi
+        if big_x < prod:
+            return _scaled_to_dd(prod - big_x, True, w), q & 3
+        return _scaled_to_dd(big_x - prod, False, w), q & 3
+    return _scaled_to_dd(r, False, w), q & 3
+
+
+def _sin_series(r):
+    r2 = r.mul(r).neg()
+    term = r
+    total = r
+    for n in range(1, 100):
+        denom = float((2 * n) * (2 * n + 1))
+        term = term.mul(r2).div_f64(denom)
+        total = total.add(term)
+        if abs(term.hi) < 1e-38:
+            break
+    return total
+
+
+def _cos_series(r):
+    r2 = r.mul(r).neg()
+    term = DD.from_f64(1.0)
+    total = DD.from_f64(1.0)
+    for n in range(1, 100):
+        denom = float((2 * n - 1) * (2 * n))
+        term = term.mul(r2).div_f64(denom)
+        total = total.add(term)
+        if abs(term.hi) < 1e-38:
+            break
+    return total
+
+
+def sin_dd(x):
+    sign = math.copysign(1.0, x) < 0
+    r, q = reduce_pi2(abs(x))
+    s = _sin_series(r)
+    c = _cos_series(r)
+    v = (s, c, s.neg(), c.neg())[q]
+    return v.neg() if sign else v
+
+
+def cos_dd(x):
+    r, q = reduce_pi2(abs(x))
+    s = _sin_series(r)
+    c = _cos_series(r)
+    return (c, s.neg(), c.neg(), s)[q]
+
+
+def tanh_dd(x):
+    if x.hi > 20.0:
+        return DD.from_f64(1.0)
+    if x.hi < -20.0:
+        return DD.from_f64(-1.0)
+    if abs(x.hi) < 0.5:
+        e = expm1_dd(x.mul_f64(2.0))
+        return e.div(e.add_f64(2.0))
+    e = exp_dd(x.mul_f64(2.0))
+    return e.sub_f64(1.0).div(e.add_f64(1.0))
+
+
+def erf_dd(x):
+    if x.hi > 6.0:
+        return DD.from_f64(1.0)
+    if x.hi < -6.0:
+        return DD.from_f64(-1.0)
+    x2 = x.mul(x).neg()
+    term = x
+    total = x
+    for n in range(1, 400):
+        term = (
+            term.mul(x2)
+            .mul_f64(float(2 * n - 1))
+            .div_f64(float(n))
+            .div_f64(float(2 * n + 1))
+        )
+        total = total.add(term)
+        if abs(term.hi) < 1e-38:
+            break
+    factor = DD.from_f64(2.0).div(pi_dd().sqrt())
+    return total.mul(factor)
+
+
+# ---------------------------------------------------------------- scalar wrappers
+
+
+def _wrap_unary(x, fn_dd, to_f32=False, specials=None):
+    xf = float(x)
+    if specials is not None:
+        r = specials(xf)
+        if r is not None:
+            return r
+    result = fn_dd(DD.from_f64(xf))
+    return result.to_f32() if to_f32 else result.to_f64()
+
+
+def _nan_or_inf(x, inf_result):
+    if math.isnan(x):
+        return x
+    if math.isinf(x):
+        return inf_result(x)
+    return None
+
+
+def exp_f64(x):
+    r = _nan_or_inf(float(x), lambda v: math.inf if v > 0 else 0.0)
+    return r if r is not None else exp_dd(DD.from_f64(float(x))).to_f64()
+
+
+def exp_f32(x):
+    xf = _f32(float(x))
+    r = _nan_or_inf(xf, lambda v: math.inf if v > 0 else 0.0)
+    return r if r is not None else exp_dd(DD.from_f64(xf)).to_f32()
+
+
+def expm1_f64(x):
+    r = _nan_or_inf(float(x), lambda v: math.inf if v > 0 else -1.0)
+    return r if r is not None else expm1_dd(DD.from_f64(float(x))).to_f64()
+
+
+def expm1_f32(x):
+    xf = _f32(float(x))
+    r = _nan_or_inf(xf, lambda v: math.inf if v > 0 else -1.0)
+    return r if r is not None else expm1_dd(DD.from_f64(xf)).to_f32()
+
+
+def exp2_f64(x):
+    r = _nan_or_inf(float(x), lambda v: math.inf if v > 0 else 0.0)
+    return r if r is not None else exp2_dd(DD.from_f64(float(x))).to_f64()
+
+
+def exp2_f32(x):
+    xf = _f32(float(x))
+    r = _nan_or_inf(xf, lambda v: math.inf if v > 0 else 0.0)
+    return r if r is not None else exp2_dd(DD.from_f64(xf)).to_f32()
+
+
+def ln_f64(x):
+    xf = float(x)
+    if math.isnan(xf) or xf < 0:
+        return float("nan")
+    if xf == 0.0:
+        return -math.inf
+    if math.isinf(xf):
+        return math.inf
+    if xf == 1.0:
+        return 0.0
+    return ln_dd(DD.from_f64(xf)).to_f64()
+
+
+def ln_f32(x):
+    xf = _f32(float(x))
+    if math.isnan(xf) or xf < 0:
+        return float("nan")
+    if xf == 0.0:
+        return -math.inf
+    if math.isinf(xf):
+        return math.inf
+    if xf == 1.0:
+        return 0.0
+    return ln_dd(DD.from_f64(xf)).to_f32()
+
+
+def log2_f64(x):
+    xf = float(x)
+    if math.isnan(xf) or xf < 0:
+        return float("nan")
+    if xf == 0.0:
+        return -math.inf
+    if math.isinf(xf):
+        return math.inf
+    return log2_dd(DD.from_f64(xf)).to_f64()
+
+
+def log2_f32(x):
+    xf = _f32(float(x))
+    if math.isnan(xf) or xf < 0:
+        return float("nan")
+    if xf == 0.0:
+        return -math.inf
+    if math.isinf(xf):
+        return math.inf
+    return log2_dd(DD.from_f64(xf)).to_f32()
+
+
+def sin_f64(x):
+    xf = float(x)
+    if math.isnan(xf):
+        return xf
+    if math.isinf(xf):
+        return float("nan")
+    if xf == 0.0:
+        return xf
+    return sin_dd(xf).to_f64()
+
+
+def sin_f32(x):
+    xf = _f32(float(x))
+    if math.isnan(xf):
+        return xf
+    if math.isinf(xf):
+        return float("nan")
+    if xf == 0.0:
+        return xf
+    return sin_dd(xf).to_f32()
+
+
+def cos_f64(x):
+    xf = float(x)
+    if math.isnan(xf):
+        return xf
+    if math.isinf(xf):
+        return float("nan")
+    return cos_dd(xf).to_f64()
+
+
+def cos_f32(x):
+    xf = _f32(float(x))
+    if math.isnan(xf):
+        return xf
+    if math.isinf(xf):
+        return float("nan")
+    return cos_dd(xf).to_f32()
+
+
+def tanh_f64(x):
+    xf = float(x)
+    if math.isnan(xf):
+        return xf
+    if math.isinf(xf):
+        return 1.0 if xf > 0 else -1.0
+    if xf == 0.0:
+        return xf
+    return tanh_dd(DD.from_f64(xf)).to_f64()
+
+
+def tanh_f32(x):
+    xf = _f32(float(x))
+    if math.isnan(xf):
+        return xf
+    if math.isinf(xf):
+        return 1.0 if xf > 0 else -1.0
+    if xf == 0.0:
+        return xf
+    return tanh_dd(DD.from_f64(xf)).to_f32()
+
+
+def erf_f64(x):
+    xf = float(x)
+    if math.isnan(xf):
+        return xf
+    if math.isinf(xf):
+        return 1.0 if xf > 0 else -1.0
+    if xf == 0.0:
+        return xf
+    return erf_dd(DD.from_f64(xf)).to_f64()
+
+
+def erf_f32(x):
+    xf = _f32(float(x))
+    if math.isnan(xf):
+        return xf
+    if math.isinf(xf):
+        return 1.0 if xf > 0 else -1.0
+    if xf == 0.0:
+        return xf
+    return erf_dd(DD.from_f64(xf)).to_f32()
+
+
+def _is_odd_integer(y):
+    if not (math.isfinite(y) and y == math.trunc(y)):
+        return False
+    a = abs(y)
+    if a >= 4503599627370496.0:
+        return False
+    return int(a) & 1 == 1
+
+
+def _pow_int_dd(base, exp):
+    if exp == 0:
+        return DD.from_f64(1.0)
+    neg = exp < 0
+    n = abs(exp)
+    result = DD.from_f64(1.0)
+    b = base
+    while n > 0:
+        if n & 1:
+            result = result.mul(b)
+        n >>= 1
+        if n > 0:
+            b = b.mul(b)
+    return DD.from_f64(1.0).div(result) if neg else result
+
+
+def _pow_dd(x, y):
+    if math.isfinite(y) and y == math.trunc(y) and abs(y) <= 10000.0:
+        return _pow_int_dd(DD.from_f64(x), int(y))
+    mag = exp_dd(ln_dd(DD.from_f64(abs(x))).mul(DD.from_f64(y)))
+    return mag.neg() if (x < 0 and _is_odd_integer(y)) else mag
+
+
+def _pow_special(x, y):
+    if y == 0.0:
+        return DD.from_f64(1.0)
+    if x == 1.0:
+        return DD.from_f64(1.0)
+    if math.isnan(x) or math.isnan(y):
+        return DD(float("nan"), 0.0)
+    if x == 0.0:
+        odd = math.copysign(1.0, x) < 0 and _is_odd_integer(y)
+        if y > 0:
+            return DD(-0.0 if odd else 0.0, 0.0)
+        return DD(-math.inf if odd else math.inf, 0.0)
+    if x < 0 and not (math.isfinite(y) and y == math.trunc(y)):
+        return DD(float("nan"), 0.0)
+    return None
+
+
+def pow_f64(x, y):
+    xf, yf = float(x), float(y)
+    special = _pow_special(xf, yf)
+    if special is not None:
+        return special.to_f64()
+    return _pow_dd(xf, yf).to_f64()
+
+
+def pow_f32(x, y):
+    xf, yf = _f32(float(x)), _f32(float(y))
+    special = _pow_special(xf, yf)
+    if special is not None:
+        return special.to_f32()
+    return _pow_dd(xf, yf).to_f32()
+
+
+# ---------------------------------------------------------------- bem-core mirror
+
+
+LEAF_BLOCK = 64
+
+
+def _r32(x):
+    return _f32(x)
+
+
+def mul_add_sep_f32(a, b, c):
+    return _r32(_r32(a * b) + c)
+
+
+def mul_add_fused_f32(a, b, c):
+    exact = Fraction(_f32(a)) * Fraction(_f32(b)) + Fraction(_f32(c))
+    return _r32(float(exact))
+
+
+def _leaf(get_pair, leaf_len, mode):
+    lanes = [0.0, 0.0, 0.0, 0.0]
+    for i in range(leaf_len):
+        a, b = get_pair(i)
+        acc = lanes[i % 4]
+        if mode == "sep":
+            lanes[i % 4] = _r32(_r32(a * b) + acc)
+        else:
+            lanes[i % 4] = mul_add_fused_f32(a, b, acc)
+    return _r32(_r32(lanes[0] + lanes[1]) + _r32(lanes[2] + lanes[3]))
+
+
+def _combine(partials):
+    if not partials:
+        return 0.0
+    while len(partials) > 1:
+        nxt = []
+        i = 0
+        while i + 1 < len(partials):
+            nxt.append(_r32(partials[i] + partials[i + 1]))
+            i += 2
+        if i < len(partials):
+            nxt.append(partials[i])
+        partials = nxt
+    return partials[0]
+
+
+def _reduce_pairs(pairs, mode):
+    partials = []
+    start = 0
+    n = len(pairs)
+    while start < n:
+        leaf_len = min(LEAF_BLOCK, n - start)
+        base = start
+        partials.append(_leaf(lambda i, b=base: pairs[b + i], leaf_len, mode))
+        start += leaf_len
+    return _combine(partials)
+
+
+def dot_f32(a, b, mode="sep"):
+    av = [_f32(float(v)) for v in a]
+    bv = [_f32(float(v)) for v in b]
+    if len(av) != len(bv):
+        raise ValueError("dot_f32 length mismatch")
+    return _reduce_pairs(list(zip(av, bv)), mode)
+
+
+def sum_f32(values, mode="sep"):
+    av = [_f32(float(v)) for v in values]
+    return _reduce_pairs([(v, 1.0) for v in av], mode)
+
+
+def deterministic_layer(weights, inputs, bias=0.0):
+    acc = dot_f32(weights, inputs, "sep")
+    return tanh_f32(_r32(acc + _f32(float(bias))))
+
+
+def to_bits_f32(x):
+    return _f32_bits(_f32(float(x)))

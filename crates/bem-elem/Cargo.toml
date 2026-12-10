@@ -1,0 +1,17 @@
+[package]
+name = "bem-elem"
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+license = { workspace = true }
+description = "Self-contained correctly-rounded transcendental functions (no host libm)"
+
+[dev-dependencies]
+bem-core = { path = "../bem-core" }
+
+[lib]
+name = "bem_elem"
+path = "src/lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

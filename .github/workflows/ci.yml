@@ -1,0 +1,57 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  fmt-clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo test (debug)
+        run: cargo test --workspace
+      - name: cargo test (opt-level 3)
+        run: cargo test --workspace --release
+      - name: cargo test (target-cpu=native)
+        env:
+          RUSTFLAGS: "-C target-cpu=native"
+        run: cargo test --workspace
+      - name: build cdylib
+        run: cargo build --release -p bem-ffi -p bem-cli
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: install python test deps
+        run: pip install numpy mpmath
+      - name: differential (cross-language)
+        shell: bash
+        run: PYTHONPATH=python python tests/differential/run_differential.py
+      - name: chained drift
+        shell: bash
+        run: PYTHONPATH=python python tests/differential/chained_drift.py
+
+  aarch64-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - name: type-check NEON target
+        run: cargo check --workspace --target aarch64-unknown-linux-gnu

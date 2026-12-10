@@ -1,0 +1,110 @@
+# BEM architecture (as built)
+
+## Layers
+
+```text
+  4  bem-audit        Python-source scanner (host libm / unspecified
+                      reductions / activation / implicit-FMA sites)
+  3  bem-ffi + bem_py Zero-copy C-ABI bridge; ctypes over the cdylib.
+                      NumPy/PyTorch buffers are passed by pointer.
+  2  bem-elem         exp/exp2/expm1, ln/log2, sin/cos, tanh, erf, pow,
+                      sqrt in double-double arithmetic (no host libm)
+  1  bem-core         StrictSep/StrictFma MACs; 64-element-leaf fixed
+                      reduction tree; deterministic GEMV/GEMM tiling
+```
+
+The Rust core is `std`-only with `#![forbid(unsafe_code)]` in every
+crate except `bem-ffi`, where `unsafe` is confined to converting
+caller pointers to slices (null/short pointers yield NaN, never UB).
+
+## Determinism contracts
+
+### FMA (`bem-core/src/fma.rs`)
+
+- `StrictSep`: `round(round(a*b) + c)`. A `black_box` barrier between
+  multiply and add prevents LLVM from contracting the pair into a
+  single FMA at any optimisation level.
+- `StrictFma`: `a.mul_add(b, c)` — one rounding, hardware or software.
+
+### Reductions (`bem-core/src/reduce.rs`)
+
+Accumulation order is a pure function of the logical index: fixed
+64-element leaves; lanes `index % 4` combined `(l0+l1)+(l2+l3)`; leaf
+partials combined by an adjacent-pair binary tree. Parallel variants
+split whole leaves across scoped threads and combine in leaf order —
+identical bits for any thread count, SIMD width, or alignment.
+
+### Transendentals (`bem-elem`)
+
+All functions evaluate in **double-double** arithmetic: an unevaluated
+pair `(hi, lo)` of binary64 numbers (~106-bit significand) using only
+error-free transformations (Knuth two-sum, Dekker splitting product).
+No operation depends on FMA availability or contraction, so results
+are bit-identical everywhere — and the identical operation sequence is
+mirrored in `python/bem_py/reference.py`, which Python executes with
+the same per-operation IEEE rounding.
+
+- **Constants are computed, not typed.** `ln2` comes from the atanh
+  series at `1/3`; `π` from Machin's formula
+  `16·atan(1/5) − 4·atan(1/239)`, both in DD at runtime (cached in
+  `OnceLock`s). No hand-copied decimal digits beyond f64.
+- **Argument reduction.** `exp`: `x = k·ln2 + r`, Taylor on `|r|≤0.35`,
+  exact power-of-two scaling. `ln`: exact exponent extraction to
+  `[√½, √2)`, atanh series. `expm1`: direct series near zero (no
+  cancellation). `tanh`: via `expm1(2x)` near zero, via `exp` else.
+- **sin/cos** use Payne–Hanek-style reduction: `q·(π/2)` is formed with
+  big-integer arithmetic (`bigint.rs`) at a bit scale adapted to the
+  argument's exponent, with `π` computed to that many bits by Machin's
+  formula in integers. The residual (`|r| ≤ π/4`) goes through DD
+  Taylor series. This stays accurate for finite arguments of *any*
+  magnitude (verified against mpmath at `1e30` and beyond), where a
+  plain DD `π/2` reduction would lose all bits.
+- **`pow`**: binary exponentiation in DD for integer exponents;
+  `exp(y·ln x)` in DD otherwise; full IEEE/C99 special cases
+  (`0⁰=1`, `1^NaN=1`, signed zeros, odd-integer signs).
+- **`sqrt`** delegates to the hardware instruction — IEEE 754 already
+  mandates correct rounding for square root, so it is bit-exact on
+  every compliant platform by construction.
+- **Rounding out:** DD→f64 is a single f64 addition of the pair (the
+  pair's exact sum). DD→f32 uses a midpoint/step-to-neighbour method —
+  the pair is compared against the exact f32 midpoints adjacent to the
+  f64-rounded candidate — avoiding double-rounding misroundings.
+
+Accuracy note: DD's ~106-bit significand makes f32 results correctly
+rounded except when the true value lies within ~2⁻¹⁰⁰ (relative) of a
+rounding midpoint; f64 results are likewise correctly rounded in all
+tested cases (see golden vectors). This is the standard engineering
+trade-off vs full CORE-MATH/rlibm table proofs; the exhaustive-sweep
+CLI (`bem exhaustive`) exists to hunt for counterexamples over the
+whole f32 domain.
+
+## Python bridge
+
+`bem_py` loads `bem.dll`/`libbem.so`/`libbem.dylib` (env `BEM_LIB`, or
+`target/{release,debug}/`). Contiguous float32 NumPy arrays and
+PyTorch tensors are passed by pointer (`ctypes.data` /
+`data_ptr()`), zero-copy. `bem_py.shadow_check` decorates a
+pure-Python reference layer and asserts bit-equality with the Rust
+kernel at runtime.
+
+## Audit (`bem-audit`)
+
+Line-oriented heuristic scanner (no Python grammar dependency):
+flags host-libm calls (`np.exp`, `math.sin`, `torch.tanh`, …), `**`/`.pow(`,
+activations routed through libm (`gelu`, `silu`, `sigmoid`, …),
+unspecified-order reductions (`sum`, `mean`, `matmul`, `@`, …), and
+`a * b + c`-shaped assignments that may be FMA-contracted. Advisory
+only — each finding is a site to review, by design.
+
+## Verification protocol (plan §4)
+
+| Stage | Implementation | Gate |
+|---|---|---|
+| 1 corner/hard vectors | `tests/vectors/*.txt` vs mpmath @80 digits (infinities, signed zeros*, subnormals, huge/tiny) | `cargo test -p bem-elem --test vectors` |
+| 2 exhaustive + invariance | `bem exhaustive <fn_f32>` (all 2³² patterns, parallel); thread/alignment invariance unit tests | explicit run (minutes) |
+| 3 differential fuzzing | `tests/differential/run_differential.py` (seeded, wide ranges) | exit code; budget max ULP = 0 |
+| 4 compiler/target matrix | `.github/workflows/ci.yml` (opt-levels 0/2/3, `target-cpu=native`, x86_64 win/linux/mac, aarch64 check) | CI |
+| 5 chained drift | `crates/bem-core/tests/lorenz.rs` (10⁴ steps, recorded bits) + `tests/differential/chained_drift.py` (Lorenz cross-language; STFT magnitudes and STFT→Mel→Conv1D→iSTFT waveform SHA-256) | both must agree bit-for-bit |
+
+\* Signed-zero semantics are asserted in Rust unit tests (mpmath's
+generation path loses the sign of −0, so generated vectors exclude it).

@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/bem-core",
+    "crates/bem-elem",
+    "crates/bem-ffi",
+    "crates/bem-audit",
+    "crates/bem-cli",
+]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+version = "0.1.0"
+
+[profile.release]
+opt-level = 3

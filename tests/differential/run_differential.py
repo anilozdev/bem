@@ -1,0 +1,173 @@
+"""Cross-language differential test: Rust kernel (via ctypes) vs the
+pure-Python mirror in `bem_py.reference`.
+
+Seeds are fixed. f32 results must match bit-for-bit (max ULP = 0);
+f64 results likewise (the mirror performs the identical DD operation
+sequence). Exits non-zero on any mismatch.
+
+Run from the repo root (after `cargo build --release -p bem-ffi`):
+
+    python tests/differential/run_differential.py
+"""
+
+import math
+import random
+import struct
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "python"))
+
+import bem_py  # noqa: E402
+import bem_py.reference as ref  # noqa: E402
+
+FAILURES = []
+COUNTS = {}
+
+
+def check(name, got_bits, want_bits, detail=""):
+    COUNTS[name] = COUNTS.get(name, 0) + 1
+    if got_bits != want_bits:
+        FAILURES.append(f"{name}: got {got_bits:x} want {want_bits:x} {detail}")
+
+
+def f32b(x):
+    return struct.unpack("<I", struct.pack("<f", x))[0]
+
+
+def f64b(x):
+    return struct.unpack("<Q", struct.pack("<d", x))[0]
+
+
+def loguniform(rng, lo_exp, hi_exp):
+    return math.ldexp(1.0 + rng.random(), rng.randint(lo_exp, hi_exp)) * rng.choice([1.0, -1.0])
+
+
+def run_unary():
+    rng = random.Random(42)
+    cases_f32 = {
+        "exp": lambda r: r.uniform(-90, 88),
+        "exp2": lambda r: r.uniform(-140, 127),
+        "expm1": lambda r: r.uniform(-50, 50),
+        "ln": lambda r: abs(loguniform(r, -100, 100)),
+        "log2": lambda r: abs(loguniform(r, -100, 100)),
+        "sin": lambda r: rng.choice([r.uniform(-100, 100), loguniform(r, 0, 60), r.uniform(-1, 1)]),
+        "cos": lambda r: rng.choice([r.uniform(-100, 100), loguniform(r, 0, 60), r.uniform(-1, 1)]),
+        "tanh": lambda r: r.uniform(-25, 25),
+        "erf": lambda r: r.uniform(-6, 6),
+    }
+    n = 140
+    for name, gen in cases_f32.items():
+        rust = getattr(bem_py, f"{name}_f32")
+        pure = getattr(ref, f"{name}_f32")
+        for _ in range(n):
+            v = gen(rng)
+            fv = struct.unpack("<f", struct.pack("<f", v))[0]
+            check(f"f32.{name}", bem_py.to_bits_f32(rust(fv)), ref.to_bits_f32(pure(fv)), f"x={fv!r}")
+    # f64 spot checks (mirror is slower; fewer samples).
+    cases_f64 = {
+        "exp": lambda r: r.uniform(-700, 700),
+        "ln": lambda r: abs(loguniform(r, -300, 300)),
+        "sin": lambda r: rng.choice([r.uniform(-1000, 1000), loguniform(r, 0, 100)]),
+        "cos": lambda r: rng.choice([r.uniform(-1000, 1000), loguniform(r, 0, 100)]),
+        "tanh": lambda r: r.uniform(-20, 20),
+        "erf": lambda r: r.uniform(-6, 6),
+    }
+    for name, gen in cases_f64.items():
+        rust = getattr(bem_py, f"{name}_f64")
+        pure = getattr(ref, f"{name}_f64")
+        for _ in range(35):
+            v = gen(rng)
+            check(f"f64.{name}", f64b(rust(v)), f64b(pure(v)), f"x={v!r}")
+    # pow: positive bases, negative bases with integer exponents.
+    for _ in range(120):
+        x = abs(loguniform(rng, -20, 20))
+        y = rng.uniform(-15, 15)
+        fx = struct.unpack("<f", struct.pack("<f", x))[0]
+        fy = struct.unpack("<f", struct.pack("<f", y))[0]
+        check("f32.pow", bem_py.to_bits_f32(bem_py.pow_f32(fx, fy)),
+              ref.to_bits_f32(ref.pow_f32(fx, fy)), f"x={fx!r} y={fy!r}")
+        check("f64.pow", f64b(bem_py.pow_f64(x, y)), f64b(ref.pow_f64(x, y)), f"x={x!r} y={y!r}")
+    for _ in range(40):
+        x = -abs(loguniform(rng, -5, 5))
+        y = float(rng.randint(-8, 8))
+        fx = struct.unpack("<f", struct.pack("<f", x))[0]
+        check("f32.pow-negint", bem_py.to_bits_f32(bem_py.pow_f32(fx, y)),
+              ref.to_bits_f32(ref.pow_f32(fx, y)), f"x={fx!r} y={y!r}")
+
+
+def run_dot_and_layer():
+    rng = random.Random(1234)
+    lengths = [0, 1, 2, 3, 4, 5, 63, 64, 65, 127, 128, 129, 255, 256, 1000, 4097]
+    for n in lengths:
+        for trial in range(3):
+            span = (1e-30, 1e30) if trial == 2 else (-4.0, 4.0)
+            if trial == 2:
+                a = [loguniform(rng, -30, 30) for _ in range(n)]
+                b = [loguniform(rng, -30, 30) for _ in range(n)]
+            else:
+                a = [rng.uniform(*span) for _ in range(n)]
+                b = [rng.uniform(*span) for _ in range(n)]
+            for mode in ("sep", "fma"):
+                check(f"dot.{mode}", bem_py.to_bits_f32(bem_py.dot_f32(a, b, mode)),
+                      ref.to_bits_f32(ref.dot_f32(a, b, mode)), f"n={n}")
+            bias = rng.uniform(-1, 1)
+            fbias = struct.unpack("<f", struct.pack("<f", bias))[0]
+            # Keep the layer out of tanh saturation for a meaningful check.
+            a_small = [v * 1e-3 for v in a]
+            b_small = [v for v in b[:n]]
+            check("layer", bem_py.to_bits_f32(bem_py.deterministic_layer(a_small, b_small, fbias)),
+                  ref.to_bits_f32(ref.deterministic_layer(a_small, b_small, fbias)), f"n={n}")
+
+
+def run_numpy_torch():
+    try:
+        import numpy as np
+    except Exception:
+        print("numpy not available; skipping interop checks")
+        return
+    rng = np.random.default_rng(7)
+    w = rng.standard_normal(4096, dtype=np.float32)
+    x = rng.standard_normal(4096, dtype=np.float32)
+    got = bem_py.deterministic_layer(w, x, 0.125)
+    want = bem_py.deterministic_layer(w.tolist(), x.tolist(), 0.125)
+    check("numpy.layer", bem_py.to_bits_f32(got), bem_py.to_bits_f32(want))
+    # Shadow mode: a pure-Python layer verified against Rust.
+    @bem_py.shadow_check
+    def py_layer(weights, inputs, bias=0.0):
+        return ref.deterministic_layer(weights, inputs, bias)
+
+    out = py_layer(w.tolist()[:128], x.tolist()[:128], bias=0.25)
+    check("shadow", bem_py.to_bits_f32(out),
+          bem_py.to_bits_f32(bem_py.deterministic_layer(w[:128], x[:128], 0.25)))
+    try:
+        import torch
+
+        wt = torch.from_numpy(w.copy())
+        xt = torch.from_numpy(x.copy())
+        got_t = bem_py.deterministic_layer(wt, xt, 0.125)
+        check("torch.layer", bem_py.to_bits_f32(got_t), bem_py.to_bits_f32(want))
+    except Exception as exc:  # torch optional
+        print(f"torch interop skipped: {exc}")
+
+
+def main():
+    run_unary()
+    run_dot_and_layer()
+    run_numpy_torch()
+    total = sum(COUNTS.values())
+    for name in sorted(COUNTS):
+        print(f"  {name}: {COUNTS[name]} checks")
+    print(f"total checks: {total}")
+    if FAILURES:
+        print(f"FAILURES ({len(FAILURES)}):")
+        for f in FAILURES[:20]:
+            print(" ", f)
+        return 1
+    print("PASS: max ULP = 0 across all differential checks")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

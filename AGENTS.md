@@ -1,0 +1,58 @@
+# BitExact-Math (BEM) — Agent Instructions
+
+Cross-language (Rust ↔ Python/NumPy/PyTorch) IEEE 754 kernel guaranteeing **0 ULP** deviation at the `to_bits()` level across languages, compilers, and CPU architectures. `start-plan.md` is the original design doc; `ARCHITECTURE.md` describes the as-built system.
+
+## Status
+
+Implemented workspace: `bem-core`, `bem-elem`, `bem-ffi` (cdylib `bem`), `bem-audit`, `bem-cli` (binary `bem`), `python/bem_py` (+ pure-Python mirror `reference.py`), golden vectors in `tests/vectors/`, differential + chained-drift suites in `tests/differential/`.
+
+## Commands (verified)
+
+```sh
+cargo test --workspace                                            # unit + golden-vector + lorenz tests
+cargo test -p bem-elem --test vectors                             # mpmath golden vectors only
+cargo test -p bem-elem trig_matches_std_moderate                  # single test by substring
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --release -p bem-ffi -p bem-cli                       # produces target/release/bem.{dll,so,dylib} + bem[.exe]
+PYTHONPATH=python python tests/differential/run_differential.py   # Rust-vs-Python-mirror, ~1.9k checks
+PYTHONPATH=python python tests/differential/chained_drift.py      # Lorenz 10k + STFT-chain SHA-256
+python tests/differential/generate_vectors.py                     # regenerate tests/vectors (needs mpmath)
+cargo run --release -p bem-cli -- eval tanh_f32 0.5 -1.25         # prints in/out bit patterns
+cargo run --release -p bem-cli -- audit some_file.py               # exit 1 if findings
+cargo run --release -p bem-cli -- exhaustive tanh_f32 32          # ALL 2^32 f32 patterns; minutes-scale, opt-in only
+```
+
+On Windows PowerShell set `$env:PYTHONPATH="python"` instead. The Python suites need the release cdylib built first (`cargo build --release -p bem-ffi`), or set `BEM_LIB`.
+
+## Non-negotiable invariants (the mistakes this project exists to prevent)
+
+- **Zero third-party dependencies** in the Rust workspace: `std`-only, `#![forbid(unsafe_code)]` everywhere except `bem-ffi` (pointer→slice conversion only; null/short pointers yield NaN, never UB). Do not add crates to work around missing primitives. Python mirror/tests may use numpy/mpmath/torch — they are test/dev-only.
+- **No host `libm`, BLAS, or implicit compiler contraction** for math: no glibc/msvcrt/musl/SVML/SLEEF transcendentals, no MKL/OpenBLAS. Transcendentals live in `bem-elem` in double-double arithmetic (error-free transformations, no FMA dependence): Cody-Waite-style reduction → fixed series → DD rounding. Constants `ln2`/`π` are computed at runtime from series in `dd.rs`, never hand-typed decimal digits. `sqrt` is the sole exception (IEEE mandates hardware correctness).
+- **sin/cos reduction must stay big-integer** (`bem-elem/src/bigint.rs` + `trig.rs::reduce_pi2`): a plain DD `π/2` constant silently loses all accuracy for large arguments. The Python mirror replicates the same integer scales — change both together.
+- **Explicit FMA contract, never bare `a * b + c`:** `StrictSep` (`black_box` barrier forces intermediate rounding) or `StrictFma` (`mul_add`). A distinguishing test vector lives in `bem-core/src/fma.rs`.
+- **Fixed reduction topology:** 64-element leaf blocks, 4 lanes `(l0+l1)+(l2+l3)`, adjacent-pair binary tree (`bem-core/src/reduce.rs`). Output bits invariant to SIMD width, thread count, alignment. Never `.iter().sum()`, NumPy pairwise summation, or thread-count-dependent chunking.
+- **Mirror parity:** any change to `crates/bem-elem/src/dd.rs` series/operation order must be mirrored in `python/bem_py/reference.py` in the same commit, or differential tests will (correctly) fail. Same for `reduce.rs` topology.
+- **f32 intermediate trap:** Python `float` is f64-then-cast; Rust f32 ops round once. DD→f32 conversion uses the midpoint method in `dd.rs::to_f32` (not `(hi+lo) as f32`) to avoid double rounding.
+
+## Verification protocol (acceptance: `max ΔULP = 0`)
+
+1. Golden vectors (`tests/vectors/`, mpmath @80 digits) — bit-exact match required. Regenerate with `generate_vectors.py` after intentional algorithm changes; never hand-edit expected bits to make a test pass without an independent oracle.
+2. Differential fuzzing (`run_differential.py`, seeded): wide ranges (1e-30…1e30, subnormals), not uniform-[0,1] only.
+3. Invariance: thread counts and alignments must not change bits (unit tests cover).
+4. CI matrix (`.github/workflows/ci.yml`): opt-level 0/2/3, `target-cpu=native`, x86_64 win/linux/mac, aarch64 check.
+5. Chained drift: Lorenz step-state constants are recorded in **both** `crates/bem-core/tests/lorenz.rs` and `tests/differential/chained_drift.py` — update both from a fresh Rust run if the algorithm legitimately changes.
+
+Approximate-equality assertions (`assert_almost_equal`, epsilons) do **not** satisfy this protocol for the differential/golden suites — comparisons are on bit patterns. (Unit tests may use ≤1 ULP vs platform libm as a smoke check only.)
+
+## Interface contracts to preserve
+
+- Python passes raw pointers (`data_ptr()` / `ctypes.data`) — **zero-copy**; null pointer with `len>0` at the FFI must return NaN.
+- Spec'd API names (plan §5): `dot_product_f32(weights, input, ReductionMode::StrictSep)`, `tanh_f32`, `bem_py.deterministic_layer`, `bem_py.to_bits_f32`, `bem_py.rust_reference_bits`.
+- `bem` CLI exit codes: `ulp-diff`/`audit` exit 1 on findings/mismatches, 2 on usage errors; `exhaustive` exits 1 if f64-route mismatches > 0.
+
+## Gotchas
+
+- `bem-ffi` (lib `bem`) and `bem-cli` (bin `bem`) share the output stem `bem` — cargo warns about a `.pdb` filename collision on Windows; harmless, both artifacts are produced.
+- `exhaustive` compares against `(f64 fn) as f32` (double-rounding route) and host std f32 — mismatches vs std include legitimate host libm error; adjudicate any f64-route mismatch against mpmath before "fixing".
+- The audit crate is a line-oriented heuristic scanner (no Python parser): expect advisory false positives, keep the `bem_code_is_clean` test passing for `bem_py` call sites.

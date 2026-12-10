@@ -1,0 +1,20 @@
+//! `bem-elem`: self-contained deterministic transcendental functions
+//! (layer 2). No host `libm` is used anywhere: every function is
+//! evaluated in double-double arithmetic (see `dd.rs`) with
+//! runtime-computed constants, and sin/cos use exact big-integer
+//! argument reduction. `sqrt` is the one exception — IEEE 754 mandates
+//! the hardware operation be correctly rounded. No `unsafe` code.
+
+#![forbid(unsafe_code)]
+
+mod bigint;
+mod dd;
+mod exp;
+mod log_pow;
+mod trig;
+
+pub use exp::{exp2_f32, exp2_f64, exp_f32, exp_f64, expm1_f32, expm1_f64};
+pub use log_pow::{ln_f32, ln_f64, log2_f32, log2_f64, pow_f32, pow_f64, sqrt_f32, sqrt_f64};
+pub use trig::{
+    cos_f32, cos_f64, erf_f32, erf_f64, sin_cos_f64, sin_f32, sin_f64, tanh_f32, tanh_f64,
+};

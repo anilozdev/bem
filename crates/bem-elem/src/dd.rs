@@ -1,0 +1,486 @@
+//! Double-double (~106-bit significand) arithmetic.
+//!
+//! Every operation is a fixed sequence of IEEE-754 binary64 operations
+//! (error-free transformations: Knuth two-sum, Dekker splitting product).
+//! The sequences never use FMA contraction, so results are bit-identical
+//! on every platform and optimisation level — and can be mirrored exactly
+//! by the pure-Python reference in `python/bem_py/reference.py`, which
+//! performs the same operations in the same order.
+
+use std::cmp::Ordering;
+use std::sync::OnceLock;
+
+/// A double-double number: `hi + lo`, with `|lo| <= ulp(hi)/2` when both
+/// are normal.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DD {
+    pub hi: f64,
+    pub lo: f64,
+}
+
+const SPLITTER: f64 = 134_217_729.0; // 2^27 + 1
+
+#[inline]
+fn split(a: f64) -> (f64, f64) {
+    let c = SPLITTER * a;
+    let hi = c - (c - a);
+    (hi, a - hi)
+}
+
+/// Knuth's two-sum: `(s, e)` with `s = fl(a + b)`, `e` the exact error.
+#[inline]
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let bb = s - a;
+    let e = (a - (s - bb)) + (b - bb);
+    (s, e)
+}
+
+/// Quick two-sum, valid when `|a| >= |b|`.
+#[inline]
+fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let e = b - (s - a);
+    (s, e)
+}
+
+/// Dekker's splitting product: `(p, e)` with `p = fl(a * b)`, `e` exact.
+#[inline]
+fn two_prod(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    let (ah, al) = split(a);
+    let (bh, bl) = split(b);
+    let e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+    (p, e)
+}
+
+/// Multiply a finite `f64` by `2^k` in chunks, so intermediate results do
+/// not overflow/underflow when the final result is representable.
+pub(crate) fn mul_pow2(mut x: f64, mut k: i32) -> f64 {
+    while k > 0 {
+        let step = k.min(500);
+        x *= f64::from_bits(((step + 1023) as u64) << 52);
+        k -= step;
+    }
+    while k < 0 {
+        let step = k.max(-500);
+        x *= f64::from_bits(((step + 1023) as u64) << 52);
+        k -= step;
+    }
+    x
+}
+
+impl DD {
+    pub const ZERO: DD = DD { hi: 0.0, lo: 0.0 };
+    pub const ONE: DD = DD { hi: 1.0, lo: 0.0 };
+
+    #[inline]
+    pub fn new(hi: f64, lo: f64) -> DD {
+        let (hi, lo) = quick_two_sum(hi, lo);
+        DD { hi, lo }
+    }
+
+    #[inline]
+    pub fn from_f64(x: f64) -> DD {
+        DD { hi: x, lo: 0.0 }
+    }
+
+    #[inline]
+    pub fn is_zero(self) -> bool {
+        self.hi == 0.0
+    }
+
+    #[inline]
+    pub fn neg(self) -> DD {
+        DD {
+            hi: -self.hi,
+            lo: -self.lo,
+        }
+    }
+
+    #[inline]
+    pub fn abs(self) -> DD {
+        if self.hi < 0.0 {
+            self.neg()
+        } else {
+            self
+        }
+    }
+
+    /// Total order on normalised double-doubles (lexicographic on
+    /// `(hi, lo)` is consistent with the real order for normalised pairs).
+    #[inline]
+    pub fn cmp_dd(self, other: DD) -> Ordering {
+        match self.hi.partial_cmp(&other.hi) {
+            Some(Ordering::Equal) => self.lo.partial_cmp(&other.lo).unwrap_or(Ordering::Equal),
+            Some(o) => o,
+            None => Ordering::Equal,
+        }
+    }
+
+    #[inline]
+    pub fn add(self, o: DD) -> DD {
+        if self.hi.is_infinite() || o.hi.is_infinite() {
+            if self.hi.is_infinite() && o.hi.is_infinite() && self.hi != o.hi {
+                return DD {
+                    hi: f64::NAN,
+                    lo: 0.0,
+                };
+            }
+            let hi = if self.hi.is_infinite() { self.hi } else { o.hi };
+            return DD { hi, lo: 0.0 };
+        }
+        let (s, e) = two_sum(self.hi, o.hi);
+        let (t, e2) = two_sum(self.lo, o.lo);
+        let e = e + t;
+        let (s, e) = quick_two_sum(s, e);
+        let e = e + e2;
+        let (hi, lo) = quick_two_sum(s, e);
+        DD { hi, lo }
+    }
+
+    #[inline]
+    pub fn add_f64(self, b: f64) -> DD {
+        if self.hi.is_infinite() || b.is_infinite() {
+            if self.hi.is_infinite() && b.is_infinite() && self.hi != b {
+                return DD {
+                    hi: f64::NAN,
+                    lo: 0.0,
+                };
+            }
+            let hi = if self.hi.is_infinite() { self.hi } else { b };
+            return DD { hi, lo: 0.0 };
+        }
+        let (s, e) = two_sum(self.hi, b);
+        let e = e + self.lo;
+        let (hi, lo) = quick_two_sum(s, e);
+        DD { hi, lo }
+    }
+
+    #[inline]
+    pub fn sub(self, o: DD) -> DD {
+        self.add(o.neg())
+    }
+
+    #[inline]
+    pub fn sub_f64(self, b: f64) -> DD {
+        self.add_f64(-b)
+    }
+
+    #[inline]
+    pub fn mul(self, o: DD) -> DD {
+        let (p, e) = two_prod(self.hi, o.hi);
+        let e = e + (self.hi * o.lo + self.lo * o.hi);
+        let (hi, lo) = quick_two_sum(p, e);
+        DD { hi, lo }
+    }
+
+    #[inline]
+    pub fn mul_f64(self, b: f64) -> DD {
+        let (p, e) = two_prod(self.hi, b);
+        let e = e + self.lo * b;
+        let (hi, lo) = quick_two_sum(p, e);
+        DD { hi, lo }
+    }
+
+    pub fn div(self, o: DD) -> DD {
+        let q1 = self.hi / o.hi;
+        let r = self.sub(o.mul_f64(q1));
+        let q2 = r.hi / o.hi;
+        let r = r.sub(o.mul_f64(q2));
+        let q3 = r.hi / o.hi;
+        let (s, e) = quick_two_sum(q1, q2);
+        let (hi, lo) = quick_two_sum(s, e + q3);
+        DD { hi, lo }
+    }
+
+    pub fn div_f64(self, b: f64) -> DD {
+        let q1 = self.hi / b;
+        let r = self.sub(DD::from_f64(b).mul_f64(q1));
+        let q2 = r.hi / b;
+        let r = r.sub(DD::from_f64(b).mul_f64(q2));
+        let q3 = r.hi / b;
+        let (s, e) = quick_two_sum(q1, q2);
+        let (hi, lo) = quick_two_sum(s, e + q3);
+        DD { hi, lo }
+    }
+
+    /// Multiply by `2^k` (exact unless the result under/overflows f64).
+    pub fn scale_pow2(self, k: i32) -> DD {
+        DD {
+            hi: mul_pow2(self.hi, k),
+            lo: mul_pow2(self.lo, k),
+        }
+    }
+
+    /// Correctly-rounded `f64` conversion: `hi + lo` is the exact real
+    /// value of the pair, so a single f64 addition rounds it correctly.
+    #[inline]
+    pub fn to_f64(self) -> f64 {
+        if self.hi == 0.0 {
+            return self.hi; // preserve signed zero
+        }
+        self.hi + self.lo
+    }
+
+    /// Correctly-rounded `f32` conversion of the pair's exact value.
+    ///
+    /// The naive `(hi + lo) as f32` can misround by double rounding when
+    /// the value lies within half an f64 ulp of an f32 midpoint. Instead:
+    /// take the f64-rounded candidate (within 1 f32 ulp of the truth),
+    /// then compare the exact pair against the two midpoints adjacent to
+    /// the candidate and step to a neighbour / break the tie to even.
+    pub fn to_f32(self) -> f32 {
+        if self.hi.is_nan() || self.lo.is_nan() {
+            return f32::NAN;
+        }
+        if self.hi == 0.0 {
+            return self.hi as f32; // preserve signed zero
+        }
+        let approx = (self.hi + self.lo) as f32;
+        if approx.is_infinite() {
+            // Overflow boundary: midpoint between f32::MAX and 2^128.
+            let boundary = f64::from(f32::MAX) + mul_pow2(1.0, 103);
+            let mag = self.abs();
+            let over = mag.cmp_dd(DD::from_f64(boundary)) != Ordering::Less;
+            return if over {
+                if self.hi < 0.0 {
+                    f32::NEG_INFINITY
+                } else {
+                    f32::INFINITY
+                }
+            } else if self.hi < 0.0 {
+                -f32::MAX
+            } else {
+                f32::MAX
+            };
+        }
+        // Step down if the pair is at/below the lower midpoint.
+        let prev = next_down_f32(approx);
+        if let Some(mid_lo) = midpoint_f32(prev, approx) {
+            match self.cmp_dd(DD::from_f64(mid_lo)) {
+                Ordering::Less => return prev,
+                Ordering::Equal => {
+                    if approx.to_bits() & 1 == 0 {
+                        return approx;
+                    }
+                    return prev;
+                }
+                Ordering::Greater => {}
+            }
+        }
+        // Step up if the pair is at/above the upper midpoint.
+        let next = next_up_f32(approx);
+        if let Some(mid_hi) = midpoint_f32(approx, next) {
+            match self.cmp_dd(DD::from_f64(mid_hi)) {
+                Ordering::Greater => return next,
+                Ordering::Equal => {
+                    if approx.to_bits() & 1 == 0 {
+                        return approx;
+                    }
+                    return next;
+                }
+                Ordering::Less => {}
+            }
+        }
+        approx
+    }
+
+    /// Newton iteration for `sqrt(a)` in double-double.
+    pub fn sqrt(self) -> DD {
+        if self.is_zero() {
+            return DD::ZERO;
+        }
+        let mut x = DD::from_f64(self.hi.sqrt());
+        for _ in 0..4 {
+            // x_{n+1} = (x_n + a / x_n) / 2 (Newton for sqrt).
+            x = x.add(self.div(x)).div_f64(2.0);
+        }
+        x
+    }
+}
+
+/// Midpoint of two adjacent f32 values, exact in f64 (their sum needs at
+/// most 25 significand bits). `None` if either side is infinite.
+fn midpoint_f32(lo: f32, hi: f32) -> Option<f64> {
+    if !lo.is_finite() || !hi.is_finite() {
+        // Overflow-side midpoint only matters toward +inf from f32::MAX
+        // (handled by the caller via the infinity branch) and -inf from
+        // -f32::MAX, whose midpoint is -(MAX + 2^103).
+        if lo == f32::MAX && hi == f32::INFINITY {
+            return Some(f64::from(f32::MAX) + mul_pow2(1.0, 103));
+        }
+        if lo == f32::NEG_INFINITY && hi == -f32::MAX {
+            return Some(-(f64::from(f32::MAX) + mul_pow2(1.0, 103)));
+        }
+        return None;
+    }
+    Some((f64::from(lo) + f64::from(hi)) / 2.0)
+}
+
+fn next_up_f32(x: f32) -> f32 {
+    if x.is_nan() {
+        return x;
+    }
+    if x == 0.0 {
+        return if x.is_sign_negative() {
+            0.0
+        } else {
+            f32::from_bits(1)
+        };
+    }
+    let b = x.to_bits();
+    if x > 0.0 {
+        f32::from_bits(b + 1)
+    } else {
+        f32::from_bits(b - 1)
+    }
+}
+
+fn next_down_f32(x: f32) -> f32 {
+    if x.is_nan() {
+        return x;
+    }
+    if x == 0.0 {
+        return if x.is_sign_negative() {
+            f32::from_bits(0x8000_0001)
+        } else {
+            -0.0
+        };
+    }
+    let b = x.to_bits();
+    if x > 0.0 {
+        f32::from_bits(b - 1)
+    } else {
+        f32::from_bits(b + 1)
+    }
+}
+
+// ---------------------------------------------------------------------
+// Constants, computed at runtime in double-double from their series so
+// no hand-typed decimal digits can be wrong beyond f64 precision.
+// ---------------------------------------------------------------------
+
+pub(crate) fn atanh_series_pub(z: DD) -> DD {
+    atanh_series(z)
+}
+
+fn atanh_series(z: DD) -> DD {
+    // atanh(z) = z + z^3/3 + z^5/5 + ...
+    let z2 = z.mul(z);
+    let mut term = z;
+    let mut sum = z;
+    for k in 1..200 {
+        term = term.mul(z2);
+        let contrib = term.div_f64((2 * k + 1) as f64);
+        sum = sum.add(contrib);
+        if contrib.hi.abs() < 1e-38 {
+            break;
+        }
+    }
+    sum
+}
+
+fn atan_series(z: DD) -> DD {
+    // atan(z) = z - z^3/3 + z^5/5 - ...
+    let z2 = z.mul(z);
+    let mut term = z;
+    let mut sum = z;
+    for k in 1..300 {
+        term = term.mul(z2);
+        let contrib = term.div_f64((2 * k + 1) as f64);
+        sum = if k % 2 == 1 {
+            sum.sub(contrib)
+        } else {
+            sum.add(contrib)
+        };
+        if contrib.hi.abs() < 1e-38 {
+            break;
+        }
+    }
+    sum
+}
+
+/// ln(2) = 2 * atanh(1/3).
+pub(crate) fn ln2_dd() -> DD {
+    static V: OnceLock<DD> = OnceLock::new();
+    *V.get_or_init(|| atanh_series(DD::ONE.div_f64(3.0)).mul_f64(2.0))
+}
+
+/// pi via Machin's formula: pi = 16*atan(1/5) - 4*atan(1/239).
+pub(crate) fn pi_dd() -> DD {
+    static V: OnceLock<DD> = OnceLock::new();
+    *V.get_or_init(|| {
+        let a = atan_series(DD::ONE.div_f64(5.0)).mul_f64(16.0);
+        let b = atan_series(DD::ONE.div_f64(239.0)).mul_f64(4.0);
+        a.sub(b)
+    })
+}
+
+pub(crate) fn inv_ln2_dd() -> DD {
+    static V: OnceLock<DD> = OnceLock::new();
+    *V.get_or_init(|| DD::ONE.div(ln2_dd()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constants_match_f64() {
+        assert_eq!(
+            ln2_dd().to_f64().to_bits(),
+            std::f64::consts::LN_2.to_bits()
+        );
+        assert_eq!(pi_dd().to_f64().to_bits(), std::f64::consts::PI.to_bits());
+    }
+
+    #[test]
+    fn constants_match_known_lo_parts() {
+        // ln2 = 0.69314718055994530941723212145817656807550013436025...
+        // pi  = 3.14159265358979323846264338327950288419716939937510...
+        let ln2 = ln2_dd();
+        assert_eq!(ln2.hi.to_bits(), std::f64::consts::LN_2.to_bits());
+        assert_eq!(ln2.to_f64().to_bits(), std::f64::consts::LN_2.to_bits());
+        let pi = pi_dd();
+        assert!((pi.hi - std::f64::consts::PI).abs() == 0.0);
+        assert!(pi.lo > 1.0e-16 && pi.lo < 1.3e-16, "pi lo = {}", pi.lo);
+        assert!(ln2.lo > 1.0e-17 && ln2.lo < 4.0e-17, "ln2 lo = {}", ln2.lo);
+    }
+
+    #[test]
+    fn dd_arithmetic_exact_products() {
+        // (1 + 2^-30) * (1 + 2^-30) = 1 + 2^-29 + 2^-60 exactly in DD.
+        let a = DD::new(1.0 + mul_pow2(1.0, -30), 0.0);
+        let p = a.mul(a);
+        let expected_hi = 1.0 + mul_pow2(1.0, -29);
+        assert_eq!(p.hi, expected_hi);
+        assert!((p.lo - mul_pow2(1.0, -60)).abs() < 1e-33);
+    }
+
+    #[test]
+    fn to_f32_rounding() {
+        assert_eq!(DD::from_f64(0.1).to_f32().to_bits(), 0.1f32.to_bits());
+        // Exact midpoint between 1.0 and next f32 must tie to even (1.0).
+        let mid = (1.0f64 + f64::from(next_up_f32(1.0))) / 2.0;
+        assert_eq!(DD::from_f64(mid).to_f32().to_bits(), 1.0f32.to_bits());
+        // Midpoint plus a DD lo nudge above the tie must round up.
+        let above = DD::new(mid, mul_pow2(1.0, -40));
+        assert_eq!(above.to_f32().to_bits(), next_up_f32(1.0).to_bits());
+        // Maximum finite / overflow boundary.
+        assert_eq!(DD::from_f64(3.5e38).to_f32(), f32::INFINITY);
+        assert_eq!(DD::from_f64(f64::from(f32::MAX)).to_f32(), f32::MAX);
+        assert_eq!(DD::from_f64(-0.0).to_f32().to_bits(), (-0.0f32).to_bits());
+        // Subnormal f32 result: 1e-42 * ... smallest subnormal is ~1.4e-45.
+        assert_ne!(DD::from_f64(1e-42).to_f32().to_bits(), 0);
+    }
+
+    #[test]
+    fn dd_sqrt_test() {
+        let two = DD::from_f64(2.0);
+        let r = two.sqrt();
+        assert_eq!(r.to_f64().to_bits(), std::f64::consts::SQRT_2.to_bits());
+        let back = r.mul(r);
+        assert!((back.hi - 2.0).abs() < 1e-30);
+    }
+}
