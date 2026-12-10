@@ -45,9 +45,20 @@ pub(crate) fn odd_deriv_coeffs() -> &'static [DD] {
 fn atanh_horner_two(z: DD) -> DD {
     let w = z.mul(z);
     let coeffs = odd_reciprocals();
-    let p = DD::polyval_compensated_qts(coeffs.get(..20).unwrap_or(&[]), w.hi);
+    // Adaptive degree by w (tail < ~6e-33 in P at each bound).
+    let aw = w.hi.abs();
+    let deg = if aw <= 0.0018 {
+        12
+    } else if aw <= 0.0074 {
+        15
+    } else if aw <= 0.0169 {
+        18
+    } else {
+        20
+    };
+    let p = DD::polyval_compensated_qts(coeffs.get(..deg).unwrap_or(&[]), w.hi);
     let dp = DD::from_f64(crate::trig_series::polyval_f64(
-        odd_deriv_coeffs().get(..19).unwrap_or(&[]),
+        odd_deriv_coeffs().get(..deg - 1).unwrap_or(&[]),
         w.hi,
     ));
     let p2 = p.add(dp.mul_f64(w.lo));
