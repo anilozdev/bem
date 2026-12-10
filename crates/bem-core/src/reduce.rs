@@ -17,6 +17,11 @@ pub(crate) trait Red: Copy + Send + Sync {
     fn zero() -> Self;
     fn one() -> Self;
     fn mac(self, other: Self, acc: Self, mode: ReductionMode) -> Self;
+    /// Mode-specialized MACs (same operations as `mac` with the
+    /// corresponding mode; lets leaf kernels dispatch once on
+    /// `mode` instead of matching it per element).
+    fn mac_sep(self, other: Self, acc: Self) -> Self;
+    fn mac_fma(self, other: Self, acc: Self) -> Self;
     fn add(self, other: Self) -> Self;
 }
 
@@ -32,6 +37,12 @@ impl Red for f32 {
             ReductionMode::StrictSep => mul_add_sep_f32(self, other, acc),
             ReductionMode::StrictFma => mul_add_fused_f32(self, other, acc),
         }
+    }
+    fn mac_sep(self, other: Self, acc: Self) -> Self {
+        mul_add_sep_f32(self, other, acc)
+    }
+    fn mac_fma(self, other: Self, acc: Self) -> Self {
+        mul_add_fused_f32(self, other, acc)
     }
     fn add(self, other: Self) -> Self {
         self + other
@@ -50,6 +61,12 @@ impl Red for f64 {
             ReductionMode::StrictSep => mul_add_sep_f64(self, other, acc),
             ReductionMode::StrictFma => mul_add_fused_f64(self, other, acc),
         }
+    }
+    fn mac_sep(self, other: Self, acc: Self) -> Self {
+        mul_add_sep_f64(self, other, acc)
+    }
+    fn mac_fma(self, other: Self, acc: Self) -> Self {
+        mul_add_fused_f64(self, other, acc)
     }
     fn add(self, other: Self) -> Self {
         self + other

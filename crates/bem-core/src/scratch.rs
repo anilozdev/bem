@@ -83,7 +83,16 @@ impl<T: Red> ReductionScratch<T> {
 /// and lanes combine as `(l0 + l1) + (l2 + l3)`, so results are
 /// bit-identical while the compiler sees fixed-width groups instead
 /// of a closure with dynamic lane indexing.
-fn leaf_slices<T: Red>(a: &[T], b: &[T], mode: ReductionMode) -> T {
+/// Mode-specialized MAC dispatch (compile-time branch).
+fn mac_mode<const SEP: bool, T: Red>(a: T, b: T, acc: T) -> T {
+    if SEP {
+        a.mac_sep(b, acc)
+    } else {
+        a.mac_fma(b, acc)
+    }
+}
+
+fn leaf_slices_inner<const SEP: bool, T: Red>(a: &[T], b: &[T]) -> T {
     let mut lanes = [T::zero(); 4];
     let (a_full, a_rem) = a.as_chunks::<4>();
     let (b_full, b_rem) = b.as_chunks::<4>();
@@ -99,14 +108,14 @@ fn leaf_slices<T: Red>(a: &[T], b: &[T], mode: ReductionMode) -> T {
         let b2 = bi.next().copied().unwrap_or_else(T::zero);
         let b3 = bi.next().copied().unwrap_or_else(T::zero);
         let [l0, l1, l2, l3] = &mut lanes;
-        *l0 = a0.mac(b0, *l0, mode);
-        *l1 = a1.mac(b1, *l1, mode);
-        *l2 = a2.mac(b2, *l2, mode);
-        *l3 = a3.mac(b3, *l3, mode);
+        *l0 = mac_mode::<SEP, T>(a0, b0, *l0);
+        *l1 = mac_mode::<SEP, T>(a1, b1, *l1);
+        *l2 = mac_mode::<SEP, T>(a2, b2, *l2);
+        *l3 = mac_mode::<SEP, T>(a3, b3, *l3);
     }
     for (idx, (av, bv)) in a_rem.iter().zip(b_rem.iter()).enumerate() {
         if let Some(slot) = lanes.get_mut(idx) {
-            *slot = (*av).mac(*bv, *slot, mode);
+            *slot = mac_mode::<SEP, T>(*av, *bv, *slot);
         }
     }
     let lane = |i: usize| lanes.get(i).copied().unwrap_or_else(T::zero);
@@ -115,7 +124,7 @@ fn leaf_slices<T: Red>(a: &[T], b: &[T], mode: ReductionMode) -> T {
 
 /// Sum (MAC against one) version of `leaf_slices`; per-lane sequences
 /// match the indexed formulation with pairs `(value, 1)`.
-fn leaf_slices_sum<T: Red>(a: &[T], mode: ReductionMode) -> T {
+fn leaf_slices_sum_inner<const SEP: bool, T: Red>(a: &[T]) -> T {
     let mut lanes = [T::zero(); 4];
     let (full, rem) = a.as_chunks::<4>();
     for ac in full.iter() {
@@ -125,18 +134,33 @@ fn leaf_slices_sum<T: Red>(a: &[T], mode: ReductionMode) -> T {
         let a2 = ai.next().copied().unwrap_or_else(T::zero);
         let a3 = ai.next().copied().unwrap_or_else(T::zero);
         let [l0, l1, l2, l3] = &mut lanes;
-        *l0 = a0.mac(T::one(), *l0, mode);
-        *l1 = a1.mac(T::one(), *l1, mode);
-        *l2 = a2.mac(T::one(), *l2, mode);
-        *l3 = a3.mac(T::one(), *l3, mode);
+        *l0 = mac_mode::<SEP, T>(a0, T::one(), *l0);
+        *l1 = mac_mode::<SEP, T>(a1, T::one(), *l1);
+        *l2 = mac_mode::<SEP, T>(a2, T::one(), *l2);
+        *l3 = mac_mode::<SEP, T>(a3, T::one(), *l3);
     }
     for (idx, av) in rem.iter().enumerate() {
         if let Some(slot) = lanes.get_mut(idx) {
-            *slot = (*av).mac(T::one(), *slot, mode);
+            *slot = mac_mode::<SEP, T>(*av, T::one(), *slot);
         }
     }
     let lane = |i: usize| lanes.get(i).copied().unwrap_or_else(T::zero);
     lane(0).add(lane(1)).add(lane(2).add(lane(3)))
+}
+
+/// Dispatch on `mode` once per leaf (not per element).
+fn leaf_slices<T: Red>(a: &[T], b: &[T], mode: ReductionMode) -> T {
+    match mode {
+        ReductionMode::StrictSep => leaf_slices_inner::<true, T>(a, b),
+        ReductionMode::StrictFma => leaf_slices_inner::<false, T>(a, b),
+    }
+}
+
+fn leaf_slices_sum<T: Red>(a: &[T], mode: ReductionMode) -> T {
+    match mode {
+        ReductionMode::StrictSep => leaf_slices_sum_inner::<true, T>(a),
+        ReductionMode::StrictFma => leaf_slices_sum_inner::<false, T>(a),
+    }
 }
 
 /// Dot product of two equal-length slices via the fixed-tree reduction,
@@ -151,6 +175,20 @@ pub(crate) fn dot_with_scratch<T: Red>(
     scratch: &mut ReductionScratch<T>,
 ) -> T {
     assert_eq!(a.len(), b.len(), "dot_with_scratch length mismatch");
+    // One/two-leaf fast path (the GEMM cell sizes): same leaf
+    // partials and the same adjacent pairing as the scratch tree
+    // ([p0] -> p0, [p0, p1] -> p0 + p1), without touching the
+    // scratch vector at all.
+    if a.len() <= 2 * LEAF_BLOCK {
+        let (a0, a1) = a.split_at(a.len().min(LEAF_BLOCK));
+        let (b0, b1) = b.split_at(b.len().min(LEAF_BLOCK));
+        let p0 = leaf_slices(a0, b0, mode);
+        return if a1.is_empty() {
+            p0
+        } else {
+            p0.add(leaf_slices(a1, b1, mode))
+        };
+    }
     scratch.clear();
     for (a_leaf, b_leaf) in a.chunks(LEAF_BLOCK).zip(b.chunks(LEAF_BLOCK)) {
         scratch.push(leaf_slices(a_leaf, b_leaf, mode));
