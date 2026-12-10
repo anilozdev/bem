@@ -141,8 +141,17 @@ pub(crate) fn try_reduce_pi2(x: f64) -> Option<(DD, u64)> {
         // Payne–Hanek path returns (x, 0) here too; k = 0 is exact.
         return Some((DD::from_f64(x), 0));
     }
-    let y = DD::from_f64(x).mul(two_over_pi_dd()).to_f64();
-    let k = round_nearest_i64(y);
+    // k from the hi word alone: |x·inv_hi − x·(2/π)| ≤ ~1.5e-10
+    // for |x| ≤ 2^20 (inv_hi is DD hi, within 2^-53 relative), so
+    // it rounds correctly unless the true quotient lies within
+    // 1e-8 of a .5 boundary — those fall back to the DD product.
+    let y_hi = x * two_over_pi_dd().hi;
+    let k_fast = round_nearest_i64(y_hi);
+    let k = if (y_hi - k_fast as f64).abs() > 0.49999999 {
+        round_nearest_i64(DD::from_f64(x).mul(two_over_pi_dd()).to_f64())
+    } else {
+        k_fast
+    };
     if k < 0 {
         return None;
     }

@@ -46,24 +46,20 @@ unsafe fn dd_add_f64_512(hi: __m512d, lo: __m512d, b: __m512d) -> (__m512d, __m5
 }
 
 /// Vectorized Cody–Waite reduction of packed `|x|` lanes.
-/// Returns `(r_hi, r_lo, k_epi64)`.
+/// Returns `(r_hi, r_lo, k_epi64, frac)` where `frac` is the
+/// fractional part of the hi-only quotient estimate `x·(2/π).hi`
+/// (lanes with `|frac|` within 1e-8 of 0.5 must fall back to the
+/// scalar path — see the caller).
 #[cfg(target_feature = "avx512f")]
 #[target_feature(enable = "avx512f,fma")]
-unsafe fn reduce512(xv: __m512d) -> (__m512d, __m512d, __m512i) {
+unsafe fn reduce512(xv: __m512d) -> (__m512d, __m512d, __m512i, __m512d) {
     let zero = _mm512_set1_pd(0.0);
-    let two_over_pi = two_over_pi_dd();
-    let (y_hi, y_lo) = dd_mul512(
-        xv,
-        zero,
-        _mm512_set1_pd(two_over_pi.hi),
-        _mm512_set1_pd(two_over_pi.lo),
-    );
-    let y = _mm512_add_pd(y_hi, y_lo);
-    // Round-to-nearest-even via the 2^52 magic addition, then convert.
-    let magic = _mm512_set1_pd(4_503_599_627_370_496.0);
-    let rounded = _mm512_sub_pd(_mm512_add_pd(y, magic), magic);
-    let kv: __m512i = _mm512_cvtpd_epi64(rounded);
+    // k from the hi word alone (mirrors scalar Cody–Waite): the
+    // hardware convert rounds ties-to-even directly.
+    let yv = _mm512_mul_pd(xv, _mm512_set1_pd(two_over_pi_dd().hi));
+    let kv: __m512i = _mm512_cvtpd_epi64(yv);
     let kf = _mm512_cvtepi64_pd(kv);
+    let frac = _mm512_sub_pd(yv, kf);
     // Compensated accumulation mirroring scalar Cody–Waite.
     let mut acc = xv;
     let mut ehi = zero;
@@ -78,7 +74,7 @@ unsafe fn reduce512(xv: __m512d) -> (__m512d, __m512d, __m512i) {
     }
     let (r1_hi, r1_lo) = dd_add_f64_512(acc, zero, ehi);
     let (r_hi, r_lo) = dd_add_f64_512(r1_hi, r1_lo, elo);
-    (r_hi, r_lo, kv)
+    (r_hi, r_lo, kv, frac)
 }
 
 #[cfg(target_feature = "avx512f")]
@@ -127,11 +123,13 @@ unsafe fn trig_batch8_avx512(inputs: &[f64], out: &mut [f64], is_sin: bool) {
         let mut r_hi_arr = [0.0f64; 8];
         let mut r_lo_arr = [0.0f64; 8];
         let mut k_arr = [0i64; 8];
+        let mut frac_arr = [0.0f64; 8];
         let (mut r_hi, mut r_lo, mut kv) = if any_cw {
-            let (cw_hi, cw_lo, cw_kv) = reduce512(x_abs);
+            let (cw_hi, cw_lo, cw_kv, cw_frac) = reduce512(x_abs);
             _mm512_storeu_pd(r_hi_arr.as_mut_ptr(), cw_hi);
             _mm512_storeu_pd(r_lo_arr.as_mut_ptr(), cw_lo);
             _mm512_storeu_si512(k_arr.as_mut_ptr().cast::<__m512i>(), cw_kv);
+            _mm512_storeu_pd(frac_arr.as_mut_ptr(), cw_frac);
             (cw_hi, cw_lo, cw_kv)
         } else {
             (zero_v, zero_v, _mm512_set1_epi64(0))
@@ -244,10 +242,12 @@ unsafe fn trig_batch8_avx512(inputs: &[f64], out: &mut [f64], is_sin: bool) {
             let k_lane = k_arr.get(lane).copied().unwrap_or(0);
             let is_large = x.is_finite() && x.abs() > FAST_PATH_MAX;
             let lok = large_ok.get(lane).copied().unwrap_or(false);
+            let frac_lane = frac_arr.get(lane).copied().unwrap_or(0.0);
             let bad = !x.is_finite()
                 || (is_large && (!lok || r_hi_lane.abs() > R_HI_MAX))
                 || (!is_large
-                    && ((k_lane != 0 && r_hi_lane.abs() < GUARD_R_HI)
+                    && (frac_lane.abs() > 0.49999999
+                        || (k_lane != 0 && r_hi_lane.abs() < GUARD_R_HI)
                         || r_hi_lane.abs() > R_HI_MAX));
             if bad {
                 if let Some(slot) = outp.get_mut(lane) {
