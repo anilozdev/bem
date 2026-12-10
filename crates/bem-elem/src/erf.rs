@@ -1,8 +1,9 @@
-//! `erf` in double-double via cached-coefficient Horner evaluation
-//! of the Maclaurin series (coefficients built once with the
-//! reference DD division). Accurate to a few DD ulps and produces
-//! identical f64/f32 results to the recurrence form (verified by
-//! golden vectors and the fingerprint manifest).
+//! `erf` in double-double: the scalar path uses the
+//! cancellation-free positive-term series (cached DD coefficients
+//! built once with the reference DD division); the batch kernels
+//! keep the Maclaurin form. Both are accurate to a few DD ulps
+//! and produce identical f64/f32 results (verified by golden
+//! vectors and the fingerprint manifest).
 
 use crate::dd::DD;
 use std::sync::OnceLock;
@@ -16,7 +17,9 @@ pub(crate) fn erf_factor() -> DD {
 
 /// Coefficients `b_n = (-1)^n / (n! (2n+1))` for the Horner form
 /// `erf(x) = (2/sqrt(pi)) · x · Σ b_n (x^2)^n`, built once with the
-/// reference DD division.
+/// reference DD division. (Batch kernels only; the scalar path
+/// uses the positive series below.)
+#[cfg(any(target_feature = "fma", target_feature = "avx512f"))]
 pub(crate) fn erf_coeffs() -> &'static [DD] {
     static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
     TABLE.get_or_init(|| {
@@ -35,6 +38,7 @@ pub(crate) fn erf_coeffs() -> &'static [DD] {
 
 /// Derivative coefficients `(k+1) · b_{k+1}` for the compensated
 /// correction term.
+#[cfg(any(target_feature = "fma", target_feature = "avx512f"))]
 pub(crate) fn erf_deriv_coeffs() -> &'static [DD] {
     static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
     TABLE.get_or_init(|| {
@@ -50,35 +54,75 @@ pub(crate) fn erf_deriv_coeffs() -> &'static [DD] {
     })
 }
 
-fn erf_compensated(x: DD) -> DD {
-    let ax = x.hi.abs();
-    // Degrees chosen so the first omitted term is < ~1e-31 (absolute,
-    // in erf units) at the tier boundary — orders below f64/f32
-    // rounding thresholds, verified by golden vectors + fingerprint.
-    let deg = if ax > 4.5 {
-        150
-    } else if ax > 3.0 {
-        110
-    } else if ax > 2.0 {
-        75
-    } else if ax > 1.0 {
-        50
-    } else {
-        32
-    };
-    // P(z) at z.hi via compensated Horner, plus P'(z.hi)·z.lo
-    // correction for the DD square's lo part. Unlike sin/cos/ln,
-    // P'(z) must stay compensated: at large z its terms cancel
-    // catastrophically, and a plain-f64 P' flips result bits
-    // (fingerprint-verified).
-    let z = x.mul(x);
-    let p = DD::polyval_compensated(erf_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
-    let dp = DD::polyval_compensated(erf_deriv_coeffs().get(..deg).unwrap_or(&[]), z.hi);
-    let p2 = p.add(dp.mul_f64(z.lo));
-    p2.mul(x).mul(erf_factor())
+/// Positive-series coefficients `c_n = 2^n / (2n+1)!!` for
+/// `erf(x) = (2/sqrt(pi)) · e^{-x²} · x · Σ c_n (x²)^n`: every term
+/// is positive for `z = x² ≥ 0`, so the summation has condition
+/// number 1 (unlike the Maclaurin form, whose terms cancel
+/// catastrophically at large `z`).
+pub(crate) fn erf_pos_coeffs() -> &'static [DD] {
+    static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut coeffs = vec![DD::ONE];
+        let mut c = DD::ONE;
+        for n in 1..200u64 {
+            // c_n / c_{n-1} = 2 / (2n+1)
+            c = c.mul_f64(2.0).div_f64((2 * n + 1) as f64);
+            coeffs.push(c);
+        }
+        coeffs
+    })
 }
 
-/// `erf(x)` in double-double. Maclaurin series; for `|x| > 6` the result
+/// Derivative coefficients `(k+1) · c_{k+1}` of the positive
+/// series (all positive, so a plain-f64 evaluation is safe here
+/// where it was not for the Maclaurin derivative).
+pub(crate) fn erf_pos_deriv_coeffs() -> &'static [DD] {
+    static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let c = erf_pos_coeffs();
+        (0..199usize)
+            .map(|k| {
+                c.get(k + 1)
+                    .copied()
+                    .unwrap_or(DD::ZERO)
+                    .mul_f64((k + 1) as f64)
+            })
+            .collect()
+    })
+}
+
+fn erf_compensated(x: DD) -> DD {
+    let ax = x.hi.abs();
+    // Degrees chosen so the first omitted term is < ~1e-37 relative
+    // to the (positive) sum at the tier boundary — orders below
+    // f64/f32 rounding thresholds, verified by golden vectors +
+    // fingerprint.
+    let deg = if ax > 4.5 {
+        138
+    } else if ax > 4.0 {
+        102
+    } else if ax > 3.0 {
+        91
+    } else if ax > 2.0 {
+        71
+    } else if ax > 1.0 {
+        52
+    } else {
+        34
+    };
+    // P(z) at z.hi via compensated Horner, plus P'(z.hi)·z.lo
+    // correction for the DD square's lo part (plain-f64 P' is
+    // safe: all-positive terms, no cancellation).
+    let z = x.mul(x);
+    let p = DD::polyval_compensated(erf_pos_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
+    let dp =
+        crate::trig_series::polyval_f64(erf_pos_deriv_coeffs().get(..deg).unwrap_or(&[]), z.hi);
+    let p2 = p.add(DD::from_f64(dp).mul_f64(z.lo));
+    p2.mul(x).mul(erf_factor()).mul(crate::exp::exp_dd(z.neg()))
+}
+
+/// `erf(x)` in double-double. Positive-term series (scalar);
+/// for `|x| > 6` the result
 /// is `±1` at double-double precision (erfc(6) ≈ 2e-17 < 2^-53).
 pub(crate) fn erf_dd(x: DD) -> DD {
     if x.hi > 6.0 {
