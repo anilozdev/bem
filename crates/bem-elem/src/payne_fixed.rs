@@ -95,11 +95,50 @@ fn add_at(p: &mut [u64; 8], mut idx: usize, mut val: u64) {
     }
 }
 
-/// `q · d` on 8-limb arrays (schoolbook, exact).
+/// `q · d` on 8-limb arrays (schoolbook, exact). Column sums
+/// accumulate in `u128` (checked: on the rare overflow the
+/// carry-propagating `add_at` form below is used instead).
 fn mul_arrays(q: &[u64; 8], d: &[u64; 8]) -> [u64; 8] {
-    let mut out = [0u64; 8];
     let q_top = bit_len(q).div_ceil(64);
     let d_top = bit_len(d).div_ceil(64);
+    let mut acc = [0u128; 8];
+    for (i, &qv) in q.iter().enumerate().take(q_top) {
+        if qv == 0 {
+            continue;
+        }
+        for (j, &dv) in d.iter().enumerate().take(d_top) {
+            if dv == 0 {
+                continue;
+            }
+            let prod = qv as u128 * dv as u128;
+            match acc.get(i + j).and_then(|slot| slot.checked_add(prod)) {
+                Some(v) => {
+                    if let Some(slot) = acc.get_mut(i + j) {
+                        *slot = v;
+                    }
+                }
+                None => return mul_arrays_slow(q, d, q_top, d_top),
+            }
+        }
+    }
+    carry_propagate(&acc)
+}
+
+/// Carry-propagate `u128` column sums into 8 u64 limbs.
+fn carry_propagate(acc: &[u128; 8]) -> [u64; 8] {
+    let mut out = [0u64; 8];
+    let mut carry: u128 = 0;
+    for (slot, &a) in out.iter_mut().zip(acc.iter()) {
+        let (total, ovf) = a.overflowing_add(carry);
+        *slot = total as u64;
+        carry = (total >> 64) + if ovf { 1u128 << 64 } else { 0 };
+    }
+    out
+}
+
+/// Schoolbook multiply via carry-propagating adds (fallback).
+fn mul_arrays_slow(q: &[u64; 8], d: &[u64; 8], q_top: usize, d_top: usize) -> [u64; 8] {
+    let mut out = [0u64; 8];
     for i in 0..q_top {
         let qv = q.get(i).copied().unwrap_or(0);
         if qv == 0 {
@@ -258,8 +297,7 @@ fn half_pi_at(w: usize) -> [u64; 8] {
     })
 }
 
-fn top53(p: &[u64; 8]) -> u64 {
-    let bl = bit_len(p);
+fn top53(p: &[u64; 8], bl: usize) -> u64 {
     if bl > 53 {
         bits_at(p, bl - 53, 53)
     } else if bl == 0 {
@@ -271,19 +309,22 @@ fn top53(p: &[u64; 8]) -> u64 {
 
 /// Bit-identical to `bigint::scaled_to_dd` on the same magnitude.
 fn scaled_to_dd_fixed(mag: &[u64; 8], neg: bool, scale_bits: usize) -> DD {
-    if bit_len(mag) == 0 {
+    let bl_usize = bit_len(mag);
+    if bl_usize == 0 {
         return DD::ZERO;
     }
-    let bl = bit_len(mag) as i32;
+    let bl = bl_usize as i32;
     let scale = scale_bits as i32;
-    let hi_val = mul_pow2(top53(mag) as f64, bl - 53 - scale);
+    let hi_val = mul_pow2(top53(mag, bl_usize) as f64, bl - 53 - scale);
     let lo_val = if bl > 53 {
         let cut = (bl - 53) as usize;
+        let cut_top = (cut - 1) / 64;
+        let cut_mod = cut % 64;
         let mut rbl: Option<usize> = None;
         for idx in (0..cut.div_ceil(64)).rev() {
             let mut limb = mag.get(idx).copied().unwrap_or(0);
-            if idx == (cut - 1) / 64 && !cut.is_multiple_of(64) {
-                limb &= (1u64 << (cut % 64)) - 1;
+            if idx == cut_top && cut_mod != 0 {
+                limb &= (1u64 << cut_mod) - 1;
             }
             if limb != 0 {
                 rbl = Some(idx * 64 + (64 - limb.leading_zeros() as usize));
@@ -320,12 +361,19 @@ fn scaled_to_dd_fixed(mag: &[u64; 8], neg: bool, scale_bits: usize) -> DD {
 /// in that window; outside it both quotients are identical.
 fn reciprocal_quotient(mant: u64, e: i32) -> Option<u128> {
     let c = two_over_pi_scaled192();
-    let mut p = [0u64; 8];
+    // Column accumulation: acc[k] = low64(mant·c_k) + hi(mant·c_{k-1}),
+    // each < 2^64 + 2^53 (mant is 53-bit), then carry-propagate.
+    let mut acc = [0u128; 8];
     for (i, limb) in c.iter().enumerate() {
         let prod = mant as u128 * *limb as u128;
-        add_at(&mut p, i, prod as u64);
-        add_at(&mut p, i + 1, (prod >> 64) as u64);
+        if let Some(slot) = acc.get_mut(i) {
+            *slot += prod as u64 as u128;
+        }
+        if let Some(slot) = acc.get_mut(i + 1) {
+            *slot += prod >> 64;
+        }
     }
+    let p = carry_propagate(&acc);
     let shift = (244 - e) as usize;
     let field = bits_at(&p, shift - 40, 40);
     if field == (1u64 << 39) || field == (1u64 << 39) - 1 {
