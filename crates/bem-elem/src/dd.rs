@@ -18,8 +18,10 @@ pub(crate) struct DD {
     pub lo: f64,
 }
 
+#[cfg(not(target_feature = "fma"))]
 const SPLITTER: f64 = 134_217_729.0; // 2^27 + 1
 
+#[cfg(not(target_feature = "fma"))]
 #[inline]
 fn split(a: f64) -> (f64, f64) {
     let c = SPLITTER * a;

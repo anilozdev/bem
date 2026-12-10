@@ -1,7 +1,8 @@
-//! `erf` in double-double: Maclaurin recurrence on FMA targets,
-//! cached-coefficient Horner evaluation elsewhere. Both forms are
-//! accurate to a few DD ulps and produce identical f64/f32 results
-//! (verified by golden vectors and the fingerprint manifest).
+//! `erf` in double-double via cached-coefficient Horner evaluation
+//! of the Maclaurin series (coefficients built once with the
+//! reference DD division). Accurate to a few DD ulps and produces
+//! identical f64/f32 results to the recurrence form (verified by
+//! golden vectors and the fingerprint manifest).
 
 use crate::dd::DD;
 use std::sync::OnceLock;
@@ -34,16 +35,19 @@ fn erf_coeffs() -> &'static [DD] {
 
 fn erf_horner(x: DD) -> DD {
     let ax = x.hi.abs();
+    // Degrees chosen so the first omitted term is < ~1e-31 (absolute,
+    // in erf units) at the tier boundary — orders below f64/f32
+    // rounding thresholds, verified by golden vectors + fingerprint.
     let deg = if ax > 4.5 {
-        170
+        150
     } else if ax > 3.0 {
-        130
+        110
     } else if ax > 2.0 {
-        90
+        75
     } else if ax > 1.0 {
-        60
+        50
     } else {
-        40
+        32
     };
     let z = x.mul(x);
     let coeffs = erf_coeffs();
@@ -63,24 +67,5 @@ pub(crate) fn erf_dd(x: DD) -> DD {
     if x.hi < -6.0 {
         return DD::ONE.neg();
     }
-    if cfg!(target_feature = "fma") {
-        let x2 = x.mul(x).neg();
-        let mut term = x;
-        let mut sum = x;
-        for n in 1..400u64 {
-            // term_n = term_{n-1} * (-x^2) * (2n-1) / (n * (2n+1))
-            term = term
-                .mul(x2)
-                .mul_f64((2 * n - 1) as f64)
-                .div_f64_series(n as f64)
-                .div_f64_series((2 * n + 1) as f64);
-            sum = sum.add(term);
-            if term.hi.abs() < 1e-38 {
-                break;
-            }
-        }
-        sum.mul(erf_factor())
-    } else {
-        erf_horner(x)
-    }
+    erf_horner(x)
 }

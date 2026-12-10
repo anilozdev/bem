@@ -28,18 +28,47 @@ pub(crate) fn factorial_reciprocals() -> &'static [DD] {
 /// faster, so dispatch on the target feature. Both evaluations are
 /// accurate to a few DD ulps and produce identical f64/f32 results
 /// (verified by golden vectors and the fingerprint manifest).
+fn exp_block(coeffs: &[DD], base: usize, r: DD) -> DD {
+    let get = |i: usize| coeffs.get(i).copied().unwrap_or(DD::ZERO);
+    // ((c_{b+3}·r + c_{b+2})·r + c_{b+1})·r + c_b
+    get(base + 3)
+        .mul(r)
+        .add(get(base + 2))
+        .mul(r)
+        .add(get(base + 1))
+        .mul(r)
+        .add(get(base))
+}
+
+/// Estrin evaluation of the exp Taylor series: seven independent
+/// degree-3 blocks combined by a power tree. Same DD accuracy class
+/// as the recurrence/Horner forms (verified bit-identical outputs
+/// via golden vectors + fingerprint), but the blocks are independent
+/// operation chains, exposing instruction-level parallelism.
+fn exp_series_estrin(r: DD) -> DD {
+    let coeffs = factorial_reciprocals();
+    let r2 = r.mul(r);
+    let r4 = r2.mul(r2);
+    let r8 = r4.mul(r4);
+    let r16 = r8.mul(r8);
+    let b0 = exp_block(coeffs, 0, r);
+    let b1 = exp_block(coeffs, 4, r);
+    let b2 = exp_block(coeffs, 8, r);
+    let b3 = exp_block(coeffs, 12, r);
+    let b4 = exp_block(coeffs, 16, r);
+    let b5 = exp_block(coeffs, 20, r);
+    let b6 = exp_block(coeffs, 24, r);
+    let t0 = b0.add(b1.mul(r4));
+    let t1 = b2.add(b3.mul(r4));
+    let t2 = b4.add(b5.mul(r4));
+    let u0 = t0.add(t1.mul(r8));
+    let u1 = t2.add(b6.mul(r8));
+    u0.add(u1.mul(r16))
+}
+
 pub(crate) fn exp_series(r: DD) -> DD {
     if cfg!(target_feature = "fma") {
-        let mut term = DD::ONE;
-        let mut sum = DD::ONE;
-        for n in 1..120 {
-            term = term.mul(r).div_f64_series(n as f64);
-            sum = sum.add(term);
-            if term.hi.abs() < 1e-38 {
-                break;
-            }
-        }
-        sum
+        exp_series_estrin(r)
     } else {
         let coeffs = factorial_reciprocals();
         let mut result = coeffs.get(32).copied().unwrap_or(DD::ONE);
@@ -98,6 +127,47 @@ pub(crate) fn cos_series_horner(r: DD) -> DD {
         result = result.mul(z).add(coeff);
     }
     result
+}
+
+fn estrin_poly(z: DD, coeff: impl Fn(usize) -> DD) -> DD {
+    let block = |base: usize| {
+        coeff(base + 2)
+            .mul(z)
+            .add(coeff(base + 1))
+            .mul(z)
+            .add(coeff(base))
+    };
+    let b0 = block(0);
+    let b1 = block(3);
+    let b2 = block(6);
+    let b3 = block(9);
+    let b4 = block(12);
+    let b5 = block(15);
+    let z2 = z.mul(z);
+    let z3 = z2.mul(z);
+    let z6 = z3.mul(z3);
+    let z12 = z6.mul(z6);
+    let t0 = b0.add(b1.mul(z3));
+    let t1 = b2.add(b3.mul(z3));
+    let t2 = b4.add(b5.mul(z3));
+    let u0 = t0.add(t1.mul(z6));
+    u0.add(t2.mul(z12))
+}
+
+/// Estrin form of the sin series on the reduced interval (FMA
+/// targets): `sin(r) = r · P(-r²)`, `P` via parallel blocks.
+pub(crate) fn sin_series_estrin(r: DD) -> DD {
+    let coeffs = factorial_reciprocals();
+    let z = r.mul(r).neg();
+    let p = estrin_poly(z, |k| coeffs.get(2 * k + 1).copied().unwrap_or(DD::ZERO));
+    p.mul(r)
+}
+
+/// Estrin form of the cos series on the reduced interval.
+pub(crate) fn cos_series_estrin(r: DD) -> DD {
+    let coeffs = factorial_reciprocals();
+    let z = r.mul(r).neg();
+    estrin_poly(z, |k| coeffs.get(2 * k).copied().unwrap_or(DD::ZERO))
 }
 
 /// `expm1(x)` in double-double. Uses the direct series near zero so

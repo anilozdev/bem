@@ -76,48 +76,18 @@ pub(crate) fn reduce_pi2_payne_hanek(x: f64) -> (DD, u64) {
 
 fn sin_series(r: DD) -> DD {
     if cfg!(target_feature = "fma") {
-        sin_series_recurrence(r)
+        crate::exp::sin_series_estrin(r)
     } else {
         crate::exp::sin_series_horner(r)
     }
 }
 
-fn sin_series_recurrence(r: DD) -> DD {
-    let r2 = r.mul(r).neg();
-    let mut term = r;
-    let mut sum = r;
-    for n in 1..100 {
-        let denom = ((2 * n) * (2 * n + 1)) as f64;
-        term = term.mul(r2).div_f64_series(denom);
-        sum = sum.add(term);
-        if term.hi.abs() < 1e-38 {
-            break;
-        }
-    }
-    sum
-}
-
 fn cos_series(r: DD) -> DD {
     if cfg!(target_feature = "fma") {
-        cos_series_recurrence(r)
+        crate::exp::cos_series_estrin(r)
     } else {
         crate::exp::cos_series_horner(r)
     }
-}
-
-fn cos_series_recurrence(r: DD) -> DD {
-    let r2 = r.mul(r).neg();
-    let mut term = DD::ONE;
-    let mut sum = DD::ONE;
-    for n in 1..100 {
-        let denom = ((2 * n - 1) * (2 * n)) as f64;
-        term = term.mul(r2).div_f64_series(denom);
-        sum = sum.add(term);
-        if term.hi.abs() < 1e-38 {
-            break;
-        }
-    }
-    sum
 }
 
 /// Shared kernel: `(sin, cos)` of the original non-negative argument
