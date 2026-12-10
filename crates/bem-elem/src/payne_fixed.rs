@@ -10,12 +10,14 @@
 //! mutex-guarded cache (the π/2 constant to 367 bits is cached
 //! once in a `OnceLock` and shifted per call). Large exponents
 //! (`e > 127`) return `None` and keep the original slow path.
-//! The base-2³² Knuth division only iterates over the actual
-//! quotient digits (≤ 5 for `e ≤ 127`), unlike the generic
-//! `bigint32::divmod_base32` which scans every dividend digit.
+//! The quotient normally comes from an exact 192-bit reciprocal
+//! multiplication plus one exact residual multiply; the base-2³²
+//! Knuth division (only over actual quotient digits, ≤ 5) is the
+//! fallback near the `.5` rounding boundary.
 
 use crate::bigint::pi_scaled;
 use crate::bigint32::{shift_left32, shift_right32, top_index32};
+use crate::cody_waite::two_over_pi_scaled192;
 use crate::dd::{mul_pow2, DD};
 use std::cmp::Ordering;
 use std::sync::OnceLock;
@@ -308,6 +310,36 @@ fn scaled_to_dd_fixed(mag: &[u64; 8], neg: bool, scale_bits: usize) -> DD {
     )
 }
 
+/// Exact quotient `k = round(x·2/π)` via the 192-bit reciprocal:
+/// `P = M · floor((2/π)·2^192)` (244 bits), `k` is `P` rounded at
+/// bit `244−e`. Returns `None` when the fractional part lies
+/// within `2^-40` (absolute in `y = x·2/π`) of the `.5` boundary
+/// — the `C` truncation error is `< 2^-64` there, and the slow
+/// divisor's own rounding agrees with the true quotient outside
+/// the guard — so the division path below stays authoritative
+/// in that window; outside it both quotients are identical.
+fn reciprocal_quotient(mant: u64, e: i32) -> Option<u128> {
+    let c = two_over_pi_scaled192();
+    let mut p = [0u64; 8];
+    for (i, limb) in c.iter().enumerate() {
+        let prod = mant as u128 * *limb as u128;
+        add_at(&mut p, i, prod as u64);
+        add_at(&mut p, i + 1, (prod >> 64) as u64);
+    }
+    let shift = (244 - e) as usize;
+    let field = bits_at(&p, shift - 40, 40);
+    if field == (1u64 << 39) || field == (1u64 << 39) - 1 {
+        return None;
+    }
+    let lo = bits_at(&p, shift, 64) as u128;
+    let hi = bits_at(&p, shift + 64, 64) as u128;
+    let mut k = lo | (hi << 64);
+    if bits_at(&p, shift - 1, 1) == 1 {
+        k = k.checked_add(1)?;
+    }
+    Some(k)
+}
+
 /// Fixed-array Payne–Hanek reduction of `x >= 0.8` (finite):
 /// returns `(r, q mod 4)` identical to the big-integer
 /// `reduce_pi2_payne_hanek_slow`, or `None` for `e > 127`.
@@ -333,6 +365,24 @@ pub(crate) fn reduce_fixed(x: f64) -> Option<(DD, u64)> {
         if let Some(slot) = big_x.get_mut(word + 1) {
             *slot = mant >> (64 - bit);
         }
+    }
+    // Fast path: exact reciprocal quotient + one exact multiply
+    // for the residual (identical `(r, q)` outside the guard).
+    if let Some(k) = reciprocal_quotient(mant, e) {
+        let mut qarr = [0u64; 8];
+        if let Some(slot) = qarr.get_mut(0) {
+            *slot = k as u64;
+        }
+        if let Some(slot) = qarr.get_mut(1) {
+            *slot = (k >> 64) as u64;
+        }
+        let prod = mul_arrays(&qarr, &d);
+        let qmod = (k & 3) as u64;
+        return if cmp_mag(&big_x, &prod) == Ordering::Less {
+            Some((scaled_to_dd_fixed(&sub_mag(&prod, &big_x), true, w), qmod))
+        } else {
+            Some((scaled_to_dd_fixed(&sub_mag(&big_x, &prod), false, w), qmod))
+        };
     }
     let (q, r) = divmod_fixed(&big_x, &d);
     // Round q to nearest: if 2r >= d, increment q and take the

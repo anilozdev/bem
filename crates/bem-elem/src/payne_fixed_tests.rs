@@ -50,3 +50,26 @@ fn reduce_fixed_matches_slow_on_random_large() {
     }
     assert!(checked > 3000, "checked {checked}");
 }
+
+#[test]
+fn reduce_fixed_matches_slow_near_half_boundaries() {
+    // x near odd multiples of π/4 puts x·2/π near a .5 boundary,
+    // exercising the reciprocal guard / division fallback.
+    for m in (1u64..2000).step_by(2) {
+        let base = (m as f64) * std::f64::consts::FRAC_PI_4;
+        let base_bits = base.to_bits();
+        for off in [-2i64, -1, 0, 1, 2] {
+            let x = f64::from_bits((base_bits as i64 + off) as u64);
+            if x < 0.8 {
+                continue;
+            }
+            let Some((r, q)) = reduce_fixed(x) else {
+                continue;
+            };
+            let (rs, qs) = reduce_pi2_payne_hanek_slow(x);
+            assert_eq!(r.hi.to_bits(), rs.hi.to_bits(), "r.hi at x={x:?} m={m}");
+            assert_eq!(r.lo.to_bits(), rs.lo.to_bits(), "r.lo at x={x:?} m={m}");
+            assert_eq!(q, qs, "q at x={x:?} m={m}");
+        }
+    }
+}

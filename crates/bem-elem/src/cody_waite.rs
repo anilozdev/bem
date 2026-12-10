@@ -21,9 +21,7 @@
 //! The returned `(r, q)` feeds the shared DD polynomial kernel in
 //! `trig.rs`, so fast and fallback paths differ only in reduction.
 
-use crate::bigint::pi_scaled;
-#[cfg(target_feature = "avx512f")]
-use crate::bigint::BigUint;
+use crate::bigint::{pi_scaled, BigUint};
 use crate::dd::{mul_pow2, pi_dd, DD};
 use std::sync::OnceLock;
 
@@ -77,8 +75,8 @@ pub(crate) fn pi2_limbs26() -> &'static [f64; 10] {
 
 /// `floor((2/π) · 2^192)` as three little-endian u64 limbs, computed
 /// once by exact integer division against the runtime π (used for
-/// the large-argument quotient `round(x · 2/π)` in `simd_payne.rs`).
-#[cfg(target_feature = "avx512f")]
+/// the large-argument quotient `round(x · 2/π)` in `simd_payne.rs`
+/// and `payne_fixed.rs`).
 pub(crate) fn two_over_pi_scaled192() -> &'static [u64; 3] {
     static C: OnceLock<[u64; 3]> = OnceLock::new();
     C.get_or_init(|| {
