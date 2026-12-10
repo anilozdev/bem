@@ -75,7 +75,7 @@ jobs:
             os: ubuntu-latest
             rustflags: "-C target-cpu=native"
           - name: macos-aarch64
-            os: macos-15
+            os: macos-latest
             rustflags: ""
           - name: windows-x86_64
             os: windows-latest
