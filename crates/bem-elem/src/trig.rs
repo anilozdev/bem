@@ -41,8 +41,22 @@ pub(crate) fn reduce_pi2(x: f64) -> (DD, u64) {
 
 /// Payne–Hanek reduction: `x >= 0` (finite) modulo π/2. Returns
 /// `(r, q mod 4)` with `r` in `[-π/4, π/4]` as a double-double and
-/// `x = q*(π/2) + r`, computed with exact big-integer arithmetic.
+/// `x = q*(π/2) + r`. Uses the allocation-free fixed-array
+/// implementation (`payne_fixed.rs`, bit-identical) for
+/// `e ≤ 127`; larger exponents keep the big-integer path below.
 pub(crate) fn reduce_pi2_payne_hanek(x: f64) -> (DD, u64) {
+    if x >= 0.8 {
+        if let Some(reduced) = crate::payne_fixed::reduce_fixed(x) {
+            return reduced;
+        }
+    }
+    reduce_pi2_payne_hanek_slow(x)
+}
+
+/// Original big-integer Payne–Hanek reduction (allocating,
+/// mutex-cached π/2), retained for `e > 127` and as the
+/// bit-identity oracle for `payne_fixed.rs` in tests.
+pub(crate) fn reduce_pi2_payne_hanek_slow(x: f64) -> (DD, u64) {
     debug_assert!(x >= 0.0 && x.is_finite());
     if x < 0.8 {
         return (DD::from_f64(x), 0);
@@ -130,7 +144,7 @@ pub(crate) fn sin_dd(x: f64) -> DD {
 #[cfg(test)]
 pub(crate) fn sin_dd_payne_hanek(x: f64) -> DD {
     let sign = x.is_sign_negative();
-    let (r, q) = reduce_pi2_payne_hanek(x.abs());
+    let (r, q) = reduce_pi2_payne_hanek_slow(x.abs());
     let (s, _) = trig_pair_from_reduction(r, q);
     if sign {
         s.neg()
@@ -154,7 +168,7 @@ pub(crate) fn cos_dd(x: f64) -> DD {
 /// `cos(x)` forced through Payne–Hanek reduction (see `sin_dd_payne_hanek`).
 #[cfg(test)]
 pub(crate) fn cos_dd_payne_hanek(x: f64) -> DD {
-    let (r, q) = reduce_pi2_payne_hanek(x.abs());
+    let (r, q) = reduce_pi2_payne_hanek_slow(x.abs());
     trig_pair_from_reduction(r, q).1
 }
 

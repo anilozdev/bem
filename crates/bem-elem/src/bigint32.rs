@@ -39,7 +39,7 @@ fn from_array32(a: &[u32; 16]) -> BigUint {
     BigUint { limbs }
 }
 
-fn top_index32(a: &[u32; 16]) -> usize {
+pub(crate) fn top_index32(a: &[u32; 16]) -> usize {
     let mut idx = 15usize;
     loop {
         if a.get(idx).copied().unwrap_or(0) != 0 || idx == 0 {
@@ -49,7 +49,7 @@ fn top_index32(a: &[u32; 16]) -> usize {
     }
 }
 
-fn shift_left32(a: &mut [u32; 16], shift: u32) {
+pub(crate) fn shift_left32(a: &mut [u32; 16], shift: u32) {
     if shift == 0 {
         return;
     }
@@ -71,7 +71,7 @@ fn shift_left32(a: &mut [u32; 16], shift: u32) {
     a.iter_mut().zip(out.iter()).for_each(|(s, v)| *s = *v);
 }
 
-fn shift_right32(a: &mut [u32; 16], shift: u32) {
+pub(crate) fn shift_right32(a: &mut [u32; 16], shift: u32) {
     if shift == 0 {
         return;
     }

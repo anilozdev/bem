@@ -18,6 +18,7 @@ mod erf;
 mod exp;
 mod ln_batch;
 mod log_pow;
+mod payne_fixed;
 #[cfg(target_feature = "avx512f")]
 mod simd_erf;
 #[cfg(target_feature = "avx512f")]
