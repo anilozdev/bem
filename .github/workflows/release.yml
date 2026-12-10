@@ -56,20 +56,18 @@ jobs:
             echo "== $p"
             cargo package --list -p "$p"
           done
-      # bem-core has no unpublished dependencies: full dry-run verify.
-      # Dependents cannot resolve their path deps from the crates.io
-      # index on a first release, so they are packaged with
-      # --no-verify in topological order (bem-core -> bem-elem ->
-      # bem-ffi -> bem-audit -> bem-cli); publish-crates below repeats
-      # the same order with index-propagation sleeps between steps.
-      - name: Publish dry-runs
-        run: |
-          set -euo pipefail
-          cargo publish --dry-run -p bem-core
-          cargo publish --dry-run --no-verify -p bem-elem
-          cargo publish --dry-run --no-verify -p bem-ffi
-          cargo publish --dry-run --no-verify -p bem-audit
-          cargo publish --dry-run --no-verify -p bem-cli
+      # bem-core has no unpublished dependencies: full dry-run verify
+      # (packaging + isolated build). Dependents cannot resolve their
+      # registry deps until bem-core is live on crates.io (packaging
+      # itself hits the index, --no-verify or not), so on a first
+      # release they are validated by the listings step above plus
+      # the workspace build; publish-crates below publishes in
+      # topological order (bem-core -> bem-elem -> bem-ffi -> bem-audit
+      # -> bem-cli) with index-propagation sleeps between steps. On
+      # subsequent releases the dependents' dry-runs resolve against
+      # the published bem-core and can be re-enabled here.
+      - name: Publish dry-run (bem-core)
+        run: cargo publish --dry-run -p bem-core
 
   build-wheels:
     name: Build + verify wheel (${{ matrix.label }})
