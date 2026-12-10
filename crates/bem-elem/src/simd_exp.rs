@@ -72,6 +72,79 @@ pub(crate) unsafe fn dd_mul_f64_512(hi: __m512d, lo: __m512d, b: __m512d) -> (__
     quick_two_sum512(p, e)
 }
 
+/// Packed DD `exp` core: DD result (hi, lo) for packed DD inputs,
+/// mirroring scalar `exp_dd` operation sequences (ln2/64 grid,
+/// degree-11 compensated series, turn table, power-of-two scale).
+/// Used by batch exp (lo = 0) and by batch erf for `exp(-z)`.
+#[cfg(target_feature = "avx512f")]
+#[target_feature(enable = "avx512f,fma")]
+pub(crate) unsafe fn exp8_dd512(
+    x_hi: __m512d,
+    x_lo: __m512d,
+    ln2_64: DD,
+    inv64_hi: f64,
+    turns: &[DD; 64],
+    coeffs: &[DD],
+) -> (__m512d, __m512d) {
+    // k64 = round-to-nearest-even(x * 64/inv_ln2) elementwise
+    // (ln2/64 grid, mirroring scalar exp_dd).
+    let kv = _mm512_cvtpd_epi64(_mm512_mul_pd(x_hi, _mm512_set1_pd(inv64_hi)));
+    let kf = _mm512_cvtepi64_pd(kv);
+    // r = DD(x) - k64 * (ln2/64) (DD mul_f64 then DD sub).
+    let (prod_hi, prod_lo) =
+        dd_mul_f64_512(_mm512_set1_pd(ln2_64.hi), _mm512_set1_pd(ln2_64.lo), kf);
+    let zero = _mm512_set1_pd(0.0);
+    let (r_hi, r_lo) = dd_add512(
+        x_hi,
+        x_lo,
+        _mm512_sub_pd(zero, prod_hi),
+        _mm512_sub_pd(zero, prod_lo),
+    );
+    // Compensated Horner at r.hi, degree 11 (|r| <= ln2/128).
+    let top = coeffs.get(11).copied().unwrap_or(DD::ONE);
+    let mut p = _mm512_set1_pd(top.hi);
+    let mut e = _mm512_set1_pd(top.lo);
+    for coeff in coeffs.get(..11).unwrap_or(&[]).iter().rev() {
+        let (prod, pi) = two_prod512(p, r_hi);
+        let (s, sg) = two_sum512(prod, _mm512_set1_pd(coeff.hi));
+        e = _mm512_add_pd(_mm512_mul_pd(e, r_hi), pi);
+        e = _mm512_add_pd(_mm512_add_pd(e, sg), _mm512_set1_pd(coeff.lo));
+        p = s;
+    }
+    let (v_hi, v_lo) = quick_two_sum512(p, e);
+    // Correction for r.lo: v * (1 + r.lo) as DD multiply-add.
+    let (c_hi, c_lo) = dd_mul_f64_512(v_hi, v_lo, r_lo);
+    let (v_hi, v_lo) = dd_add512(v_hi, v_lo, c_hi, c_lo);
+    // Sixty-fourth-turn factor exp((k64 mod 64)·ln2/64) by
+    // per-lane table lookup (k64 & 63 is the Euclidean
+    // remainder for two's-complement lanes).
+    let mut k_arr = [0i64; 8];
+    _mm512_storeu_si512(k_arr.as_mut_ptr().cast::<__m512i>(), kv);
+    let mut turn_hi = [0.0f64; 8];
+    let mut turn_lo = [0.0f64; 8];
+    for lane in 0..8 {
+        let idx = (k_arr.get(lane).copied().unwrap_or(0) & 63) as usize;
+        let turn = turns.get(idx).copied().unwrap_or(DD::ONE);
+        if let Some(slot) = turn_hi.get_mut(lane) {
+            *slot = turn.hi;
+        }
+        if let Some(slot) = turn_lo.get_mut(lane) {
+            *slot = turn.lo;
+        }
+    }
+    let (v_hi, v_lo) = dd_mul512(
+        v_hi,
+        v_lo,
+        _mm512_loadu_pd(turn_hi.as_ptr()),
+        _mm512_loadu_pd(turn_lo.as_ptr()),
+    );
+    // Scale by 2^(k64/64) (arithmetic shift = Euclidean div).
+    let qf = _mm512_cvtepi64_pd(_mm512_srai_epi64::<6>(kv));
+    let scaled_hi = _mm512_scalef_pd(v_hi, qf);
+    let scaled_lo = _mm512_scalef_pd(v_lo, qf);
+    (scaled_hi, scaled_lo)
+}
+
 /// Vectorized batch exp over full 8-element chunks; the trailing
 /// remainder (< 8 elements) is computed scalar-wise by the caller
 /// contract of this helper (it handles only full chunks).
@@ -86,62 +159,8 @@ unsafe fn exp8_avx512(inputs: &[f64], out: &mut [f64]) {
     let (out_full, out_rem) = out.as_chunks_mut::<8>();
     for (inp, outp) in in_full.iter().zip(out_full.iter_mut()) {
         let xv = _mm512_loadu_pd(inp.as_ptr());
-        // k64 = round-to-nearest-even(x * 64/inv_ln2) elementwise
-        // (ln2/64 grid, mirroring scalar exp_dd).
-        let kv = _mm512_cvtpd_epi64(_mm512_mul_pd(xv, _mm512_set1_pd(inv64_hi)));
-        let kf = _mm512_cvtepi64_pd(kv);
-        // r = DD(x) - k64 * (ln2/64) (DD mul_f64 then DD sub).
-        let (prod_hi, prod_lo) =
-            dd_mul_f64_512(_mm512_set1_pd(ln2_64.hi), _mm512_set1_pd(ln2_64.lo), kf);
-        let zero = _mm512_set1_pd(0.0);
-        let (r_hi, r_lo) = dd_add512(
-            xv,
-            zero,
-            _mm512_sub_pd(zero, prod_hi),
-            _mm512_sub_pd(zero, prod_lo),
-        );
-        // Compensated Horner at r.hi, degree 11 (|r| <= ln2/128).
-        let top = coeffs.get(11).copied().unwrap_or(DD::ONE);
-        let mut p = _mm512_set1_pd(top.hi);
-        let mut e = _mm512_set1_pd(top.lo);
-        for coeff in coeffs.get(..11).unwrap_or(&[]).iter().rev() {
-            let (prod, pi) = two_prod512(p, r_hi);
-            let (s, sg) = two_sum512(prod, _mm512_set1_pd(coeff.hi));
-            e = _mm512_add_pd(_mm512_mul_pd(e, r_hi), pi);
-            e = _mm512_add_pd(_mm512_add_pd(e, sg), _mm512_set1_pd(coeff.lo));
-            p = s;
-        }
-        let (v_hi, v_lo) = quick_two_sum512(p, e);
-        // Correction for r.lo: v * (1 + r.lo) as DD multiply-add.
-        let (c_hi, c_lo) = dd_mul_f64_512(v_hi, v_lo, r_lo);
-        let (v_hi, v_lo) = dd_add512(v_hi, v_lo, c_hi, c_lo);
-        // Sixty-fourth-turn factor exp((k64 mod 64)·ln2/64) by
-        // per-lane table lookup (k64 & 63 is the Euclidean
-        // remainder for two's-complement lanes).
-        let mut k_arr = [0i64; 8];
-        _mm512_storeu_si512(k_arr.as_mut_ptr().cast::<__m512i>(), kv);
-        let mut turn_hi = [0.0f64; 8];
-        let mut turn_lo = [0.0f64; 8];
-        for lane in 0..8 {
-            let idx = (k_arr.get(lane).copied().unwrap_or(0) & 63) as usize;
-            let turn = turns.get(idx).copied().unwrap_or(DD::ONE);
-            if let Some(slot) = turn_hi.get_mut(lane) {
-                *slot = turn.hi;
-            }
-            if let Some(slot) = turn_lo.get_mut(lane) {
-                *slot = turn.lo;
-            }
-        }
-        let (v_hi, v_lo) = dd_mul512(
-            v_hi,
-            v_lo,
-            _mm512_loadu_pd(turn_hi.as_ptr()),
-            _mm512_loadu_pd(turn_lo.as_ptr()),
-        );
-        // Scale by 2^(k64/64) (arithmetic shift = Euclidean div).
-        let qf = _mm512_cvtepi64_pd(_mm512_srai_epi64::<6>(kv));
-        let scaled_hi = _mm512_scalef_pd(v_hi, qf);
-        let scaled_lo = _mm512_scalef_pd(v_lo, qf);
+        let (scaled_hi, scaled_lo) =
+            exp8_dd512(xv, _mm512_set1_pd(0.0), ln2_64, inv64_hi, turns, coeffs);
         let y = _mm512_add_pd(scaled_hi, scaled_lo);
         _mm512_storeu_pd(outp.as_mut_ptr(), y);
         // Per-lane fallback for out-of-range / non-normal results.

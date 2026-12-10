@@ -19,7 +19,7 @@ pub(crate) fn erf_factor() -> DD {
 /// `erf(x) = (2/sqrt(pi)) · x · Σ b_n (x^2)^n`, built once with the
 /// reference DD division. (Batch kernels only; the scalar path
 /// uses the positive series below.)
-#[cfg(any(target_feature = "fma", target_feature = "avx512f"))]
+#[cfg(all(target_feature = "fma", not(target_feature = "avx512f")))]
 pub(crate) fn erf_coeffs() -> &'static [DD] {
     static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
     TABLE.get_or_init(|| {
@@ -38,7 +38,7 @@ pub(crate) fn erf_coeffs() -> &'static [DD] {
 
 /// Derivative coefficients `(k+1) · b_{k+1}` for the compensated
 /// correction term.
-#[cfg(any(target_feature = "fma", target_feature = "avx512f"))]
+#[cfg(all(target_feature = "fma", not(target_feature = "avx512f")))]
 pub(crate) fn erf_deriv_coeffs() -> &'static [DD] {
     static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
     TABLE.get_or_init(|| {
