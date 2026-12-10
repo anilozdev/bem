@@ -33,12 +33,12 @@ const NUM_LIMBS: usize = 4;
 /// Bits of π computed by the big-integer generator (132 used + guard).
 const SCALE_BITS: usize = 140;
 /// Cancellation guard: fall back when `|r.hi| < 2^-24` (and `k ≠ 0`).
-const GUARD_R_HI: f64 = 1.0 / 16_777_216.0;
+pub(crate) const GUARD_R_HI: f64 = 1.0 / 16_777_216.0;
 /// Comfortable bound above π/4 ≈ 0.7854; beyond it k is suspect.
-const R_HI_MAX: f64 = 0.8;
+pub(crate) const R_HI_MAX: f64 = 0.8;
 
 /// Split π/2 limbs `P1..P4`, derived once from `pi_scaled`.
-fn pi2_limbs() -> &'static [f64; NUM_LIMBS] {
+pub(crate) fn pi2_limbs() -> &'static [f64; NUM_LIMBS] {
     static LIMBS: OnceLock<[f64; NUM_LIMBS]> = OnceLock::new();
     LIMBS.get_or_init(|| {
         // floor((π/2) · 2^SCALE_BITS): 141-bit integer for π/2 ∈ [1, 2).
@@ -54,7 +54,7 @@ fn pi2_limbs() -> &'static [f64; NUM_LIMBS] {
 }
 
 /// `2/π` in double-double, computed once from the runtime π.
-fn two_over_pi_dd() -> DD {
+pub(crate) fn two_over_pi_dd() -> DD {
     static V: OnceLock<DD> = OnceLock::new();
     *V.get_or_init(|| DD::from_f64(2.0).div(pi_dd()))
 }
