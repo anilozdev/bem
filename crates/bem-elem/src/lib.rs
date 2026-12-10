@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod batch_exp;
 mod bigint;
 mod bigint32;
 mod cody_waite;
@@ -16,9 +17,11 @@ mod exp;
 mod ln_batch;
 mod log_pow;
 mod trig;
+mod trig_series;
 
+pub use batch_exp::exp_f64_batch;
 pub use erf::erf_f64_batch;
-pub use exp::{exp2_f32, exp2_f64, exp_f32, exp_f64, exp_f64_batch, expm1_f32, expm1_f64};
+pub use exp::{exp2_f32, exp2_f64, exp_f32, exp_f64, expm1_f32, expm1_f64};
 pub use ln_batch::ln_f64_batch;
 pub use log_pow::{ln_f32, ln_f64, log2_f32, log2_f64, pow_f32, pow_f64, sqrt_f32, sqrt_f64};
 pub use trig::{

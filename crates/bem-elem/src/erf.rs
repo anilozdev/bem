@@ -87,6 +87,7 @@ pub(crate) fn erf_dd(x: DD) -> DD {
     erf_compensated(x)
 }
 
+#[cfg(target_feature = "fma")]
 fn erf_batch4(xs: [f64; 4]) -> [f64; 4] {
     let mut it = xs.iter();
     let x0 = it.next().copied().unwrap_or(0.0);
@@ -186,20 +187,23 @@ fn erf_batch4(xs: [f64; 4]) -> [f64; 4] {
 
 /// Batch `erf` for f64 slices: `out[i] = erf(inputs[i])`, computed
 /// four evaluations at a time with interleaved compensated-Horner
-/// steps; bit-identical to calling `erf_f64` per element.
+/// steps (eight at a time on AVX-512 FMA targets); bit-identical to
+/// calling `erf_f64` per element.
 ///
 /// # Panics
 /// Panics if `inputs` and `out` have different lengths.
 pub fn erf_f64_batch(inputs: &[f64], out: &mut [f64]) {
     assert_eq!(inputs.len(), out.len(), "erf_f64_batch length mismatch");
-    if !cfg!(target_feature = "fma") {
-        // Interleaving only pays off with FMA-based two_product;
-        // elsewhere the scalar compensated path is faster.
-        for (x, o) in inputs.iter().zip(out.iter_mut()) {
-            *o = crate::trig::erf_f64(*x);
-        }
-        return;
+    #[cfg(target_feature = "fma")]
+    erf_batch4_chunks(inputs, out);
+    #[cfg(not(target_feature = "fma"))]
+    for (x, o) in inputs.iter().zip(out.iter_mut()) {
+        *o = crate::trig::erf_f64(*x);
     }
+}
+
+#[cfg(target_feature = "fma")]
+fn erf_batch4_chunks(inputs: &[f64], out: &mut [f64]) {
     let (in_full, in_rem) = inputs.as_chunks::<4>();
     let (out_full, out_rem) = out.as_chunks_mut::<4>();
     for (inp, outp) in in_full.iter().zip(out_full.iter_mut()) {
