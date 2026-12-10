@@ -31,7 +31,9 @@ pub(crate) fn exp_dd(x: DD) -> DD {
     if x.hi < -750.0 {
         return DD::ZERO;
     }
-    let k = (x.hi * inv_ln2_dd().hi).round() as i32;
+    // Ties-to-even integer rounding via bit-exact float addition
+    // (shared with the Cody–Waite path; no host libm round).
+    let k = crate::cody_waite::round_nearest_i64(x.hi * inv_ln2_dd().hi) as i32;
     let r = x.sub(ln2_dd().mul_f64(k as f64));
     exp_series(r).scale_pow2(k)
 }

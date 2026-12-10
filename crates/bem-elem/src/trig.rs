@@ -1,13 +1,16 @@
 //! Trigonometric functions, `tanh`, and `erf`.
 //!
-//! sin/cos argument reduction is Payne–Hanek style: the exact product
-//! `q * (π/2)` is formed with big-integer arithmetic at a scale adapted
-//! to the argument's exponent (π computed to that many bits by Machin's
-//! formula), so reduction is accurate for finite arguments of any
-//! magnitude. The reduced argument (`|r| <= π/4`) is evaluated with a
-//! double-double Taylor series.
+//! sin/cos argument reduction: a double-double Cody–Waite fast path
+//! (`cody_waite.rs`) handles `|x| <= 2^20` outside a guarded
+//! cancellation zone near multiples of π/2; everything else falls back
+//! to Payne–Hanek reduction — the exact product `q * (π/2)` formed with
+//! big-integer arithmetic at a scale adapted to the argument's
+//! exponent (π computed to that many bits by Machin's formula), accurate
+//! for finite arguments of any magnitude. Both paths feed the same
+//! double-double Taylor kernel below and are bit-identical (tested).
 
 use crate::bigint::{pi_scaled, scaled_to_dd, BigUint};
+use crate::cody_waite;
 use crate::dd::DD;
 use crate::exp::{exp_dd, expm1_dd};
 use std::collections::HashMap;
@@ -24,9 +27,20 @@ fn pi_scaled_cached(bits: usize) -> BigUint {
     v
 }
 
-/// Reduce `x >= 0` (finite) modulo π/2. Returns `(r, q mod 4)` with
-/// `r` in `[-π/4, π/4]` as a double-double and `x = q*(π/2) + r`.
-fn reduce_pi2(x: f64) -> (DD, u64) {
+/// Reduce `x >= 0` (finite) modulo π/2: Cody–Waite fast path when it
+/// applies, exact Payne–Hanek reduction otherwise. Bit-identical
+/// results either way (see `cody_waite` tests).
+pub(crate) fn reduce_pi2(x: f64) -> (DD, u64) {
+    match cody_waite::try_reduce_pi2(x) {
+        Some(reduced) => reduced,
+        None => reduce_pi2_payne_hanek(x),
+    }
+}
+
+/// Payne–Hanek reduction: `x >= 0` (finite) modulo π/2. Returns
+/// `(r, q mod 4)` with `r` in `[-π/4, π/4]` as a double-double and
+/// `x = q*(π/2) + r`, computed with exact big-integer arithmetic.
+pub(crate) fn reduce_pi2_payne_hanek(x: f64) -> (DD, u64) {
     debug_assert!(x >= 0.0 && x.is_finite());
     if x < 0.8 {
         return (DD::from_f64(x), 0);
@@ -90,36 +104,56 @@ fn cos_series(r: DD) -> DD {
     sum
 }
 
-/// `sin(x)` in double-double for finite f64 `x`.
-pub(crate) fn sin_dd(x: f64) -> DD {
-    let sign = x.is_sign_negative();
-    let (r, q) = reduce_pi2(x.abs());
-    let s = sin_series(r);
-    let c = cos_series(r);
-    let v = match q {
-        0 => s,
-        1 => c,
-        2 => s.neg(),
-        _ => c.neg(),
-    };
-    if sign {
-        v.neg()
-    } else {
-        v
-    }
-}
-
-/// `cos(x)` in double-double for finite f64 `x`.
-pub(crate) fn cos_dd(x: f64) -> DD {
-    let (r, q) = reduce_pi2(x.abs());
+/// Shared kernel: `(sin, cos)` of the original non-negative argument
+/// from its reduction `(r, q)`, where `x = q·(π/2) + r`.
+pub(crate) fn trig_pair_from_reduction(r: DD, q: u64) -> (DD, DD) {
     let s = sin_series(r);
     let c = cos_series(r);
     match q {
-        0 => c,
-        1 => s.neg(),
-        2 => c.neg(),
-        _ => s,
+        0 => (s, c),
+        1 => (c, s.neg()),
+        2 => (s.neg(), c.neg()),
+        _ => (c.neg(), s),
     }
+}
+
+/// `sin(x)` in double-double for finite f64 `x` (fast reduction path).
+pub(crate) fn sin_dd(x: f64) -> DD {
+    let sign = x.is_sign_negative();
+    let (r, q) = reduce_pi2(x.abs());
+    let (s, _) = trig_pair_from_reduction(r, q);
+    if sign {
+        s.neg()
+    } else {
+        s
+    }
+}
+
+/// `sin(x)` forced through Payne–Hanek reduction (bit-identity oracle
+/// for the fast path; not used by the public wrappers).
+#[cfg(test)]
+pub(crate) fn sin_dd_payne_hanek(x: f64) -> DD {
+    let sign = x.is_sign_negative();
+    let (r, q) = reduce_pi2_payne_hanek(x.abs());
+    let (s, _) = trig_pair_from_reduction(r, q);
+    if sign {
+        s.neg()
+    } else {
+        s
+    }
+}
+
+/// `cos(x)` in double-double for finite f64 `x` (fast reduction path).
+pub(crate) fn cos_dd(x: f64) -> DD {
+    let (r, q) = reduce_pi2(x.abs());
+    trig_pair_from_reduction(r, q).1
+}
+
+/// `cos(x)` forced through Payne–Hanek reduction (see `sin_dd_payne_hanek`).
+#[cfg(test)]
+pub(crate) fn cos_dd_payne_hanek(x: f64) -> DD {
+    let (r, q) = reduce_pi2_payne_hanek(x.abs());
+    trig_pair_from_reduction(r, q).1
 }
 
 /// `tanh(x)` in double-double.

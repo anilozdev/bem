@@ -52,13 +52,18 @@ the same per-operation IEEE rounding.
   exact power-of-two scaling. `ln`: exact exponent extraction to
   `[√½, √2)`, atanh series. `expm1`: direct series near zero (no
   cancellation). `tanh`: via `expm1(2x)` near zero, via `exp` else.
-- **sin/cos** use Payne–Hanek-style reduction: `q·(π/2)` is formed with
-  big-integer arithmetic (`bigint.rs`) at a bit scale adapted to the
-  argument's exponent, with `π` computed to that many bits by Machin's
-  formula in integers. The residual (`|r| ≤ π/4`) goes through DD
-  Taylor series. This stays accurate for finite arguments of *any*
-  magnitude (verified against mpmath at `1e30` and beyond), where a
-  plain DD `π/2` reduction would lose all bits.
+- **sin/cos** reduce modulo π/2 by two interchangeable paths feeding
+  one DD Taylor kernel. For `|x| ≤ 2^20` the Cody–Waite fast path
+  (`cody_waite.rs`) subtracts `k·(π/2)` in double-double using four
+  runtime-derived 33-bit π/2 limbs (exact `k·Pi` products; `k` rounded
+  by magic-number float addition, no libm). A cancellation guard
+  (`|r| < 2^-24` near a multiple of π/2, or a suspicious residual)
+  falls back to Payne–Hanek: `q·(π/2)` formed with big-integer
+  arithmetic (`bigint.rs`) at a bit scale adapted to the argument's
+  exponent. The fallback covers all large magnitudes (verified
+  against mpmath at `1e30`+), and a dedicated test asserts the fast
+  path is **bit-identical** to Payne–Hanek over 100,000+70,000
+  deterministic/adversarial inputs (~15–20× faster on moderate ranges).
 - **`pow`**: binary exponentiation in DD for integer exponents;
   `exp(y·ln x)` in DD otherwise; full IEEE/C99 special cases
   (`0⁰=1`, `1^NaN=1`, signed zeros, odd-integer signs).
