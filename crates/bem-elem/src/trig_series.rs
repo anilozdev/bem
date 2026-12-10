@@ -90,7 +90,7 @@ pub(crate) fn polyval_f64(coeffs: &[DD], x: f64) -> f64 {
 pub(crate) fn sin_series_compensated(r: DD) -> DD {
     let deg = trig_deg(r.hi.abs());
     let z = r.mul(r).neg();
-    let p = DD::polyval_compensated(sin_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
+    let p = DD::polyval_compensated_qts(sin_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
     let dp = polyval_f64(sin_deriv_coeffs().get(..deg).unwrap_or(&[]), z.hi);
     p.add(DD::from_f64(dp).mul_f64(z.lo)).mul(r)
 }
@@ -99,7 +99,7 @@ pub(crate) fn sin_series_compensated(r: DD) -> DD {
 pub(crate) fn cos_series_compensated(r: DD) -> DD {
     let deg = trig_deg(r.hi.abs());
     let z = r.mul(r).neg();
-    let p = DD::polyval_compensated(cos_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
+    let p = DD::polyval_compensated_qts(cos_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
     let dp = polyval_f64(cos_deriv_coeffs().get(..deg).unwrap_or(&[]), z.hi);
     p.add(DD::from_f64(dp).mul_f64(z.lo))
 }

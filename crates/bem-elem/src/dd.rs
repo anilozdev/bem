@@ -263,6 +263,29 @@ impl DD {
         DD::new(p, e)
     }
 
+    /// Compensated Horner with quick two-sum, for series whose
+    /// coefficient magnitudes provably dominate the running
+    /// product at every step (`|coeff.hi| > |p·x|`). Holds for
+    /// the exp (`|r| ≤ 0.35`), sin/cos (`|z| ≤ 0.62`) and
+    /// ln-atanh (`w ≤ 0.03`) ranges by the Horner tail bound
+    /// `|p| ≤ c_next·(1/(1-|x|·ratio))` against the next
+    /// coefficient ratio. Quick two-sum then returns the
+    /// identical exact `(sum, sigma)` as Knuth two-sum at
+    /// 3 flops instead of 6, with no branch.
+    pub(crate) fn polyval_compensated_qts(coeffs: &[DD], x: f64) -> DD {
+        let top = coeffs.last().copied().unwrap_or(DD::ONE);
+        let mut p = top.hi;
+        let mut e = top.lo;
+        for coeff in coeffs.iter().rev().skip(1) {
+            let (prod, pi_err) = two_prod(p, x);
+            let (sum, sigma) = quick_two_sum(coeff.hi, prod);
+            e = e * x + pi_err;
+            e = e + sigma + coeff.lo;
+            p = sum;
+        }
+        DD::new(p, e)
+    }
+
     /// Two-round DD division: `q1` from the leading words, residual
     /// `self - o*q1` assembled exactly from the `two_prod`/`two_sum`
     /// error terms, then `q2` from the residual. Accurate to a few DD
@@ -559,6 +582,50 @@ mod tests {
         assert_eq!(DD::from_f64(-0.0).to_f32().to_bits(), (-0.0f32).to_bits());
         // Subnormal f32 result: 1e-42 * ... smallest subnormal is ~1.4e-45.
         assert_ne!(DD::from_f64(1e-42).to_f32().to_bits(), 0);
+    }
+
+    #[test]
+    fn qts_matches_compensated_on_series_ranges() {
+        // Quick-two-sum Horner must agree bit-for-bit with the
+        // Knuth two-sum form on the ranges its callers use.
+        let exp_coeffs = crate::exp::factorial_reciprocals();
+        for &x in &[0.00034f64, -0.00034, 0.0027, -0.0027, 0.35, -0.35] {
+            let a = DD::polyval_compensated(exp_coeffs.get(..=11).unwrap_or(&[]), x);
+            let b = DD::polyval_compensated_qts(exp_coeffs.get(..=11).unwrap_or(&[]), x);
+            assert_eq!(
+                (a.hi.to_bits(), a.lo.to_bits()),
+                (b.hi.to_bits(), b.lo.to_bits()),
+                "exp series x={x}"
+            );
+        }
+        for &x in &[-0.617f64, -0.25, 0.1, 0.617] {
+            let a = DD::polyval_compensated(
+                crate::trig_series::sin_coeffs().get(..=14).unwrap_or(&[]),
+                x,
+            );
+            let b = DD::polyval_compensated_qts(
+                crate::trig_series::sin_coeffs().get(..=14).unwrap_or(&[]),
+                x,
+            );
+            assert_eq!(
+                (a.hi.to_bits(), a.lo.to_bits()),
+                (b.hi.to_bits(), b.lo.to_bits()),
+                "sin series x={x}"
+            );
+            let a = DD::polyval_compensated(
+                crate::log_pow::odd_reciprocals().get(..22).unwrap_or(&[]),
+                x.abs() * 0.05,
+            );
+            let b = DD::polyval_compensated_qts(
+                crate::log_pow::odd_reciprocals().get(..22).unwrap_or(&[]),
+                x.abs() * 0.05,
+            );
+            assert_eq!(
+                (a.hi.to_bits(), a.lo.to_bits()),
+                (b.hi.to_bits(), b.lo.to_bits()),
+                "ln series x={x}"
+            );
+        }
     }
 
     #[test]

@@ -90,7 +90,7 @@ pub(crate) fn exp_series(r: DD) -> DD {
     } else {
         23
     };
-    let p = DD::polyval_compensated(coeffs.get(..=deg).unwrap_or(&[]), r.hi);
+    let p = DD::polyval_compensated_qts(coeffs.get(..=deg).unwrap_or(&[]), r.hi);
     p.add(p.mul_f64(r.lo))
 }
 

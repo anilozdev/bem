@@ -43,7 +43,7 @@ pub(crate) fn odd_deriv_coeffs() -> &'static [DD] {
 fn atanh_horner_two(z: DD) -> DD {
     let w = z.mul(z);
     let coeffs = odd_reciprocals();
-    let p = DD::polyval_compensated(coeffs.get(..22).unwrap_or(&[]), w.hi);
+    let p = DD::polyval_compensated_qts(coeffs.get(..22).unwrap_or(&[]), w.hi);
     let dp = DD::from_f64(crate::trig_series::polyval_f64(
         odd_deriv_coeffs().get(..21).unwrap_or(&[]),
         w.hi,
