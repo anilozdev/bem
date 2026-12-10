@@ -84,8 +84,8 @@ unsafe fn ln8_avx512(inputs: &[f64], out: &mut [f64]) {
         let (z_hi, z_lo) = div_compensated512(mm_hi, mm_lo, mp_hi, mp_lo);
         let (w_hi, w_lo) = dd_mul512(z_hi, z_lo, z_hi, z_lo);
         let (p_hi, p_lo) = polyval_compensated512(coeffs.get(..30).unwrap_or(&[]), w_hi);
-        let (dp_hi, dp_lo) = polyval_compensated512(derivs.get(..29).unwrap_or(&[]), w_hi);
-        let (c_hi, c_lo) = dd_mul_f64_512(dp_hi, dp_lo, w_lo);
+        let dp = crate::simd_exp::polyval_f64_512(derivs.get(..29).unwrap_or(&[]), w_hi);
+        let (c_hi, c_lo) = dd_mul_f64_512(dp, _mm512_set1_pd(0.0), w_lo);
         let (p2_hi, p2_lo) = dd_add512(p_hi, p_lo, c_hi, c_lo);
         let (t_hi, t_lo) = dd_mul512(p2_hi, p2_lo, z_hi, z_lo);
         let (lm_hi, lm_lo) = dd_mul_f64_512(t_hi, t_lo, _mm512_set1_pd(2.0));

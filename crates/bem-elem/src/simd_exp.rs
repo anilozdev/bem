@@ -199,6 +199,23 @@ pub(crate) unsafe fn polyval_compensated512(coeffs: &[DD], x: __m512d) -> (__m51
     quick_two_sum512(p, e)
 }
 
+/// Plain f64 Horner over DD coefficient leading words, packed
+/// (mirrors `trig_series::polyval_f64` operation order). Used for
+/// derivative-correction polynomials whose result is only ever
+/// multiplied by a `lo` part (~2⁻⁵³ relative), so a few-ulp f64
+/// error contributes ≲2⁻¹⁰⁰ relative — at a fraction of the
+/// compensated evaluation's cost.
+#[cfg(target_feature = "avx512f")]
+#[target_feature(enable = "avx512f,fma")]
+pub(crate) unsafe fn polyval_f64_512(coeffs: &[DD], x: __m512d) -> __m512d {
+    let top = coeffs.last().copied().unwrap_or(DD::ONE);
+    let mut p = _mm512_set1_pd(top.hi);
+    for coeff in coeffs.iter().rev().skip(1) {
+        p = _mm512_add_pd(_mm512_mul_pd(p, x), _mm512_set1_pd(coeff.hi));
+    }
+    p
+}
+
 /// Batch exp entry point used on AVX-512 targets.
 #[cfg(target_feature = "avx512f")]
 pub(crate) fn exp_f64_batch_avx512(inputs: &[f64], out: &mut [f64]) {

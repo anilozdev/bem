@@ -67,7 +67,10 @@ fn erf_compensated(x: DD) -> DD {
         32
     };
     // P(z) at z.hi via compensated Horner, plus P'(z.hi)·z.lo
-    // correction for the DD square's lo part.
+    // correction for the DD square's lo part. Unlike sin/cos/ln,
+    // P'(z) must stay compensated: at large z its terms cancel
+    // catastrophically, and a plain-f64 P' flips result bits
+    // (fingerprint-verified).
     let z = x.mul(x);
     let p = DD::polyval_compensated(erf_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
     let dp = DD::polyval_compensated(erf_deriv_coeffs().get(..deg).unwrap_or(&[]), z.hi);

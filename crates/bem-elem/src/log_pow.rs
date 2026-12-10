@@ -44,7 +44,7 @@ fn atanh_horner_two(z: DD) -> DD {
     let w = z.mul(z);
     let coeffs = odd_reciprocals();
     let p = DD::polyval_compensated(coeffs.get(..30).unwrap_or(&[]), w.hi);
-    let dp = DD::polyval_compensated(odd_deriv_coeffs(), w.hi);
+    let dp = DD::from_f64(crate::trig_series::polyval_f64(odd_deriv_coeffs(), w.hi));
     let p2 = p.add(dp.mul_f64(w.lo));
     p2.mul(z).mul_f64(2.0)
 }

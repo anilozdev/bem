@@ -76,7 +76,7 @@ pub(crate) fn trig_deg(ar: f64) -> usize {
 /// f64 error there contributes ≲2⁻¹⁰⁰ relative to the result.
 /// Separate mul/add (no FMA contraction) keeps it bit-identical
 /// across optimisation profiles.
-fn polyval_f64(coeffs: &[DD], x: f64) -> f64 {
+pub(crate) fn polyval_f64(coeffs: &[DD], x: f64) -> f64 {
     let top = coeffs.last().copied().unwrap_or(DD::ONE);
     let mut p = top.hi;
     for coeff in coeffs.iter().rev().skip(1) {
