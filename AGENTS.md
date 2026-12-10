@@ -20,7 +20,9 @@ PYTHONPATH=python python tests/differential/chained_drift.py      # Lorenz 10k +
 python tests/differential/generate_vectors.py                     # regenerate tests/vectors (needs mpmath)
 cargo run --release -p bem-cli -- eval tanh_f32 0.5 -1.25         # prints in/out bit patterns
 cargo run --release -p bem-cli -- audit some_file.py               # exit 1 if findings
-cargo run --release -p bem-cli -- exhaustive tanh_f32 32          # ALL 2^32 f32 patterns; minutes-scale, opt-in only
+cargo run --release -p bem-cli -- exhaustive --fn exp --threads 32            # full 2^32 sweep (exp ~65s, erf ~127s on 32 threads)
+cargo run --release -p bem-cli -- exhaustive --fn sin --stride 257            # sin full sweep ~70min: stride it in CI
+cargo run --release -p bem-cli -- exhaustive tanh_f32 32                      # legacy positional form still works
 cargo run --release -p bem-bench [-- --filter gemm --format csv]  # overhead vs std baselines; ~30s, debug builds warn
 ```
 

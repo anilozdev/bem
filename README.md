@@ -115,9 +115,19 @@ Debug builds print a warning to stderr — always benchmark `--release`.
   1,897 checks, **max ULP = 0** (`run_differential.py`).
 - Chained drift: 10,000-step Lorenz bit-identical at steps
   1000/5000/10000 across Rust and Python; STFT-chain SHA-256 identical.
-- Exhaustive f32 sweep over all 2³² patterns (`bem exhaustive tanh_f32`):
-  **0 mismatches** against the f64 route and against std-f64 cast down;
-  4,289,534 disagreements against Windows `tanhf` (f32), every sampled
-  one adjudicated by mpmath in BEM's favour — the host f32 libm is
-  1 ULP off on ~0.1% of inputs. The sweep is minutes-scale and opt-in
-  (other functions supported the same way).
+- Exhaustive f32 sweeps over all 2³² patterns, parallel and
+  dynamically chunked (`--stride 1`; strided smoke sweeps supported):
+  `exp_f32` **0 f64-route mismatches** in 64.6 s (23,280 host-libm
+  disagreements, max 1 ULP — sampled cases adjudicated by mpmath in
+  BEM's favour); `erf_f32` **0 mismatches** in 126.7 s (host oracle
+  N/A — std has no erf); `tanh_f32` 0 mismatches against both f64
+  routes, with 4,289,534 Windows-`tanhf` disagreements adjudicated
+  the same way. `sin_f32` at stride 257 (16.7M patterns): 0
+  mismatches at 1.02 Mpatterns/s, i.e. a full sweep is ~70 min on
+  this 32-thread machine, so it is run strided in practice.
+
+  ```sh
+  cargo run --release -p bem-cli -- exhaustive --fn exp --threads 32
+  cargo run --release -p bem-cli -- exhaustive --fn sin --stride 257 --sample-limit 4
+  cargo run --release -p bem-cli -- exhaustive tanh_f32 4   # legacy form still works
+  ```
