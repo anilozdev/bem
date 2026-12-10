@@ -10,7 +10,8 @@
   2  bem-elem         exp/exp2/expm1, ln/log2, sin/cos, tanh, erf, pow,
                       sqrt in double-double arithmetic (no host libm)
   1  bem-core         StrictSep/StrictFma MACs; 64-element-leaf fixed
-                      reduction tree; deterministic GEMV/GEMM tiling
+                      reduction tree; GEMM via transposed B + reusable
+                      zero-allocation scratch (bit-identical)
 ```
 
 The Rust core is `std`-only with `#![forbid(unsafe_code)]` in every

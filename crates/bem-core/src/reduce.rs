@@ -53,7 +53,11 @@ impl Red for f64 {
 ///
 /// `get(i)` returns the `(a_i, b_i)` pair for the dot product at leaf-local
 /// index `i`; for a plain sum `b_i` is one.
-fn leaf_partial<T: Red>(leaf_len: usize, get: impl Fn(usize) -> (T, T), mode: ReductionMode) -> T {
+pub(crate) fn leaf_partial<T: Red>(
+    leaf_len: usize,
+    get: impl Fn(usize) -> (T, T),
+    mode: ReductionMode,
+) -> T {
     let mut lanes = [T::zero(), T::zero(), T::zero(), T::zero()];
     for i in 0..leaf_len {
         let (a, b) = get(i);

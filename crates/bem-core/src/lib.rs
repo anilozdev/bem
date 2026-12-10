@@ -9,9 +9,13 @@
 mod fma;
 mod linalg;
 mod reduce;
+mod scratch;
 
 pub use fma::{mul_add_fused_f32, mul_add_fused_f64, mul_add_sep_f32, mul_add_sep_f64};
-pub use linalg::{gemm_f32, gemm_f32_mode, gemv_f32, gemv_f32_mode};
+pub use linalg::{
+    gemm_f32, gemm_f32_mode, gemm_f64, gemm_f64_mode, gemv_f32, gemv_f32_mode, gemv_f64,
+    gemv_f64_mode,
+};
 pub use reduce::{
     dot_product_f32, dot_product_f32_parallel, dot_product_f64, dot_product_f64_parallel, sum_f32,
     sum_f64,
