@@ -19,31 +19,46 @@ pub(crate) fn factorial_reciprocals() -> &'static [DD] {
     })
 }
 
-/// `ln2/64` in DD, cached (exact scaling of `ln2_dd`).
-pub(crate) fn ln2_64_dd() -> DD {
+/// `ln2/256` in DD, cached (exact scaling of `ln2_dd`).
+pub(crate) fn ln2_256_dd() -> DD {
     static V: OnceLock<DD> = OnceLock::new();
-    *V.get_or_init(|| ln2_dd().mul_f64(0.015625))
+    *V.get_or_init(|| ln2_dd().mul_f64(0.00390625))
 }
 
-/// Sixty-fourth-turn factors `exp(j·ln2/64)`, j = 0..63, computed
-/// once from the series itself (repeated DD multiplication by
-/// the `j = 1` factor, which the series evaluates directly).
-pub(crate) fn sixtyfourth_turns() -> &'static [DD; 64] {
-    static TABLE: OnceLock<[DD; 64]> = OnceLock::new();
+/// 256th-turn factors `exp(j·ln2/256)`, j = 0..255, computed once
+/// from the series itself. Entries are assembled by binary
+/// squaring (`c1^(2^i)` by repeated squaring, then `table[j]` from
+/// `table[j without its lowest bit]` times one squaring factor),
+/// so each entry's accumulated DD rounding is ~15 multiplies
+/// (~2⁻¹⁰² relative) rather than ~256 sequential ones.
+pub(crate) fn turns_256() -> &'static [DD; 256] {
+    static TABLE: OnceLock<[DD; 256]> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let c1 = exp_series(ln2_64_dd());
-        let mut table = [DD::ONE; 64];
-        for j in 1..64 {
-            let prev = table.get(j - 1).copied().unwrap_or(DD::ONE);
+        let c1 = exp_series(ln2_256_dd());
+        let mut powers = [DD::ONE; 8];
+        if let Some(slot) = powers.first_mut() {
+            *slot = c1;
+        }
+        for i in 1..8 {
+            let prev = powers.get(i - 1).copied().unwrap_or(DD::ONE);
+            if let Some(slot) = powers.get_mut(i) {
+                *slot = prev.mul(prev);
+            }
+        }
+        let mut table = [DD::ONE; 256];
+        for j in 1..256usize {
+            let bit = j.trailing_zeros() as usize;
+            let prev = table.get(j ^ (1usize << bit)).copied().unwrap_or(DD::ONE);
+            let factor = powers.get(bit).copied().unwrap_or(DD::ONE);
             if let Some(slot) = table.get_mut(j) {
-                *slot = prev.mul(c1);
+                *slot = prev.mul(factor);
             }
         }
         table
     })
 }
 
-/// `exp(r)` for the reduced interval `|r| <= ln2/128 ≈ 0.0054` via
+/// `exp(r)` for the reduced interval `|r| <= ln2/512 ≈ 0.0014` via
 /// compensated Horner evaluation at `r.hi` (first omitted term
 /// < ~1e-34 at the tier bounds), corrected for the `r.lo` part
 /// by the exact factor `exp(r.lo) ~ 1 + r.lo` applied as a DD
@@ -56,7 +71,11 @@ pub(crate) fn exp_series(r: DD) -> DD {
     // Adaptive degree: smallest tier whose first omitted term is
     // < ~1e-34 (absolute) at the tier bound — far below DD epsilon.
     let ar = r.hi.abs();
-    let deg = if ar <= 0.00541 {
+    let deg = if ar <= 0.00135 {
+        9
+    } else if ar <= 0.00271 {
+        10
+    } else if ar <= 0.00541 {
         11
     } else if ar <= 0.0217 {
         13
@@ -90,15 +109,15 @@ pub(crate) fn exp_dd(x: DD) -> DD {
     }
     // Ties-to-even integer rounding via bit-exact float addition
     // (shared with the Cody–Waite path; no host libm round).
-    // Reduction modulo ln2/64 (finer grid => shorter series);
-    // the sixty-fourth-turn remainder is restored from the table.
-    let k64 = crate::cody_waite::round_nearest_i64(x.hi * inv_ln2_dd().hi * 64.0) as i32;
-    let r = x.sub(ln2_64_dd().mul_f64(k64 as f64));
-    let turn = sixtyfourth_turns()
-        .get(k64.rem_euclid(64) as usize)
+    // Reduction modulo ln2/256 (finer grid => shorter series);
+    // the 256th-turn remainder is restored from the table.
+    let k256 = crate::cody_waite::round_nearest_i64(x.hi * inv_ln2_dd().hi * 256.0) as i32;
+    let r = x.sub(ln2_256_dd().mul_f64(k256 as f64));
+    let turn = turns_256()
+        .get(k256.rem_euclid(256) as usize)
         .copied()
         .unwrap_or(DD::ONE);
-    exp_series(r).mul(turn).scale_pow2(k64.div_euclid(64))
+    exp_series(r).mul(turn).scale_pow2(k256.div_euclid(256))
 }
 
 /// `expm1(x)` in double-double. Uses the direct series near zero so

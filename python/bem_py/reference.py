@@ -321,18 +321,22 @@ def _exp_series(r):
     return total
 
 
-_TURNS64 = None
+_TURNS256 = None
 
 
-def _sixtyfourth_turns():
-    global _TURNS64
-    if _TURNS64 is None:
-        c1 = _exp_series(ln2_dd().mul_f64(0.015625))
-        table = [DD.from_f64(1.0)]
-        for _ in range(63):
-            table.append(table[-1].mul(c1))
-        _TURNS64 = table
-    return _TURNS64
+def _turns_256():
+    global _TURNS256
+    if _TURNS256 is None:
+        c1 = _exp_series(ln2_dd().mul_f64(0.00390625))
+        powers = [c1]
+        for _ in range(7):
+            powers.append(powers[-1].mul(powers[-1]))
+        table = [DD.from_f64(1.0)] * 256
+        for j in range(1, 256):
+            bit = (j & -j).bit_length() - 1
+            table[j] = table[j ^ (1 << bit)].mul(powers[bit])
+        _TURNS256 = table
+    return _TURNS256
 
 
 def exp_dd(x):
@@ -343,13 +347,13 @@ def exp_dd(x):
     if x.hi < -750.0:
         return DD(0.0, 0.0)
     inv = _inv_ln2_dd()
-    # Reduction modulo ln2/64, mirroring exp.rs: k64 = round(x*64/ln2),
-    # r = x - k64*(ln2/64), sixty-fourth-turn restored from the table.
-    k64 = int(round(x.hi * inv.hi * 64.0))
+    # Reduction modulo ln2/256, mirroring exp.rs: k256 = round(x*256/ln2),
+    # r = x - k256*(ln2/256), 256th-turn restored from the table.
+    k256 = int(round(x.hi * inv.hi * 256.0))
     # Python round() is banker's; exact .5 cases do not occur for the
     # irrational multiplier in practice, and r stays tiny either way.
-    r = x.sub(ln2_dd().mul_f64(0.015625).mul_f64(float(k64)))
-    return _exp_series(r).mul(_sixtyfourth_turns()[k64 % 64]).scale_pow2(k64 // 64)
+    r = x.sub(ln2_dd().mul_f64(0.00390625).mul_f64(float(k256)))
+    return _exp_series(r).mul(_turns_256()[k256 % 256]).scale_pow2(k256 // 256)
 
 
 def expm1_dd(x):
