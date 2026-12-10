@@ -93,22 +93,22 @@ pub(crate) fn erf_pos_deriv_coeffs() -> &'static [DD] {
 
 fn erf_compensated(x: DD) -> DD {
     let ax = x.hi.abs();
-    // Degrees chosen so the first omitted term is < ~1e-37 relative
-    // to the (positive) sum at the tier boundary — orders below
-    // f64/f32 rounding thresholds, verified by golden vectors +
-    // fingerprint.
+    // Degrees chosen so the omitted tail is < ~1e-33 relative to
+    // the (positive) sum at the tier boundary (mpmath-prototyped)
+    // — ~0.1 DD ulp, orders below f64/f32 rounding thresholds,
+    // verified by golden vectors + fingerprint.
     let deg = if ax > 4.5 {
-        138
+        130
     } else if ax > 4.0 {
-        102
+        96
     } else if ax > 3.0 {
-        91
+        85
     } else if ax > 2.0 {
-        71
+        65
     } else if ax > 1.0 {
-        52
+        47
     } else {
-        34
+        30
     };
     // P(z) at z.hi via compensated Horner, plus P'(z.hi)·z.lo
     // correction for the DD square's lo part (plain-f64 P' is

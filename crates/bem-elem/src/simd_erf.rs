@@ -37,17 +37,17 @@ unsafe fn erf8_avx512(inputs: &[f64], out: &mut [f64]) {
     for (inp, outp) in in_full.iter().zip(out_full.iter_mut()) {
         let max_ax = inp.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
         let deg = if max_ax > 4.5 {
-            138
+            130
         } else if max_ax > 4.0 {
-            102
+            96
         } else if max_ax > 3.0 {
-            91
+            85
         } else if max_ax > 2.0 {
-            71
+            65
         } else if max_ax > 1.0 {
-            52
+            47
         } else {
-            34
+            30
         };
         let xv = _mm512_loadu_pd(inp.as_ptr());
         let zero = _mm512_set1_pd(0.0);
