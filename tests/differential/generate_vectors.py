@@ -24,6 +24,11 @@ F32_FUNCS = [
     "exp", "exp2", "expm1", "ln", "log2", "sin", "cos", "tanh", "erf", "sqrt",
 ]
 F64_FUNCS = F32_FUNCS[:]
+# Generated from a private RNG after the historical functions, so the
+# existing vector lines (and the f32→f64 RNG handoff) stay byte-identical.
+ACTIVATION_FUNCS = [
+    "log1p", "sigmoid", "log_sigmoid", "softplus", "silu", "gelu",
+]
 
 
 def mp_fn(name, mpf_x):
@@ -38,8 +43,46 @@ def mp_fn(name, mpf_x):
         "tanh": mpmath.tanh,
         "erf": mpmath.erf,
         "sqrt": mpmath.sqrt,
+        "log1p": mpmath.log1p,
+        "sigmoid": _mp_sigmoid,
+        "log_sigmoid": _mp_log_sigmoid,
+        "softplus": _mp_softplus,
+        "silu": _mp_silu,
+        "gelu": _mp_gelu,
     }[name]
     return fn(mpf_x)
+
+
+def _mp_sigmoid(v):
+    # Split so neither side overflows the working precision.
+    if v >= 0:
+        return 1 / (1 + mpmath.exp(-v))
+    e = mpmath.exp(v)
+    return e / (1 + e)
+
+
+def _mp_softplus(v):
+    if v > 0:
+        return v + mpmath.log1p(mpmath.exp(-v))
+    return mpmath.log1p(mpmath.exp(v))
+
+
+def _mp_log_sigmoid(v):
+    return -_mp_softplus(-v)
+
+
+def _mp_silu(v):
+    return v * _mp_sigmoid(v)
+
+
+def _mp_gelu(v):
+    # erfc, not 1+erf: at dps=80, erf saturates to -1 long before gelu
+    # flushes to zero, and the product would be a spurious 0.
+    z = v / mpmath.sqrt(2)
+    half = mpmath.mpf("0.5")
+    if v >= 0:
+        return v - half * v * mpmath.erfc(z)
+    return half * v * mpmath.erfc(-z)
 
 
 def f32_bits(x):
@@ -75,6 +118,25 @@ def domain_values(rng, name, widen=1.0):
         return [v for v in base if abs(v) <= 10] + [3.0, -3.0, 5.5]
     if name in ("sin", "cos"):
         return [v for v in base if abs(v) < 1e32] + [1e6, -1e6, 1e12, 123456.789]
+    if name == "log1p":
+        return [v for v in base if v > -1.0] + [
+            -1.0, -0.999999, -0.5, math.nextafter(-1.0, 0.0),
+            2.0 ** -52, -(2.0 ** -52), 2.0 ** -53, -(2.0 ** -53),
+            0.0625, -0.0625, 1e-20, -1e-20,
+        ]
+    if name == "sigmoid":
+        return [v for v in base if abs(v) < 800] + [40.0, -40.0, 37.0, -37.5, -745.0, -749.0]
+    if name == "softplus":
+        return [v for v in base if -800 < v < 800] + [40.0, 33.0, 34.0, -36.8256627260498]
+    if name == "log_sigmoid":
+        return [v for v in base if abs(v) < 80] + [40.0, -40.0, 0.0]
+    if name == "silu":
+        return [v for v in base if abs(v) < 700] + [40.0, -40.0, 37.0]
+    if name == "gelu":
+        return [v for v in base if abs(v) <= 40] + [
+            10.0, -10.0, 8.5, -8.5, 4.0, -4.0, 5.656854249492381, -5.656854249492381,
+            -38.0, -37.6, -37.0, -36.0, 0.1, -0.1,
+        ]
     return base
 
 
@@ -127,6 +189,8 @@ def gen_f32(rng):
                 lines.append(f"{name} {f32_bits(special):08x} {expected:08x}")
             except Exception:
                 continue
+    # Private RNG: must not draw from `rng` (gen_f64 continues that stream).
+    _append_f32_activations(lines, random.Random(0xA71AF320))
     return "\n".join(lines) + "\n"
 
 
@@ -164,7 +228,97 @@ def gen_f64(rng):
                 lines.append(f"{name}_f64 {v:016x} {expected:016x}")
             except Exception:
                 continue
+    _append_f64_activations(lines, random.Random(0xA71AF640))
     return "\n".join(lines) + "\n"
+
+
+def _keep_activation_sample(name, fv):
+    if name == "log1p" and fv <= -1.0:
+        return False
+    if name == "sigmoid" and not (-800 < fv < 800):
+        return False
+    if name == "softplus" and not (-800 < fv < 800):
+        return False
+    if name == "log_sigmoid" and not (-80 < fv < 80):
+        return False
+    if name == "silu" and not (-700 < fv < 700):
+        return False
+    if name == "gelu" and not (-40 < fv < 20):
+        return False
+    return True
+
+
+def _append_f32_activations(lines, rng):
+    for name in ACTIVATION_FUNCS:
+        values = set()
+        for v in domain_values(rng, name):
+            fv = f32_from_decimal(v) if not math.isinf(v) else v
+            if math.isfinite(fv):
+                values.add(f32_bits(fv))
+        tries = 0
+        added = 0
+        while added < 24 and tries < 400:
+            tries += 1
+            bits = rng.getrandbits(32)
+            fv = struct.unpack("<f", struct.pack("<I", bits))[0]
+            if not math.isfinite(fv) or not _keep_activation_sample(name, fv):
+                continue
+            values.add(bits)
+            added += 1
+        values.discard(0x80000000)
+        for v in sorted(values):
+            fv = struct.unpack("<f", struct.pack("<I", v))[0]
+            try:
+                exact = mp_fn(name, mpmath.mpf(fv))
+            except Exception:
+                continue
+            if math.isnan(float(exact)):
+                continue
+            expected = f32_bits(float(exact))
+            lines.append(f"{name} {v:08x} {expected:08x}")
+        for special in (math.inf, -math.inf):
+            try:
+                exact = mp_fn(name, mpmath.mpf(special))
+                if math.isnan(float(exact)):
+                    continue
+                # log_sigmoid(+inf) = -softplus(-inf) = -(+0) = -0.
+                # mpmath's unary minus of 0 does not keep that sign.
+                if name == "log_sigmoid" and special > 0 and float(exact) == 0.0:
+                    expected = f32_bits(-0.0)
+                else:
+                    expected = f32_bits(float(exact))
+                lines.append(f"{name} {f32_bits(special):08x} {expected:08x}")
+            except Exception:
+                continue
+
+
+def _append_f64_activations(lines, rng):
+    for name in ACTIVATION_FUNCS:
+        values = set()
+        for v in domain_values(rng, name):
+            if math.isfinite(v):
+                values.add(f64_bits(v))
+        tries = 0
+        added = 0
+        while added < 24 and tries < 400:
+            tries += 1
+            bits = rng.getrandbits(64)
+            fv = struct.unpack("<d", struct.pack("<Q", bits))[0]
+            if not math.isfinite(fv) or not _keep_activation_sample(name, fv):
+                continue
+            values.add(bits)
+            added += 1
+        values.discard(0x8000000000000000)
+        for v in sorted(values):
+            fv = struct.unpack("<d", struct.pack("<Q", v))[0]
+            try:
+                exact = mp_fn(name, mpmath.mpf(fv))
+                if math.isnan(float(exact)):
+                    continue
+                expected = f64_bits(float(exact))
+                lines.append(f"{name}_f64 {v:016x} {expected:016x}")
+            except Exception:
+                continue
 
 
 def main():

@@ -7,7 +7,8 @@
                       reductions / activation / implicit-FMA sites)
   3  bem-ffi + bem_py Zero-copy C-ABI bridge; ctypes over the cdylib.
                       NumPy/PyTorch buffers are passed by pointer.
-  2  bem-elem         exp/exp2/expm1, ln/log2, sin/cos, tanh, erf, pow,
+  2  bem-elem         exp/exp2/expm1, ln/log2/log1p, sin/cos, tanh, erf,
+                      sigmoid/log_sigmoid/softplus/silu/gelu, pow,
                       sqrt in double-double arithmetic (no host libm)
   1  bem-core         StrictSep/StrictFma MACs; 64-element-leaf fixed
                       reduction tree; GEMM via transposed B + reusable
@@ -71,6 +72,25 @@ the same per-operation IEEE rounding.
 - **`sqrt`** delegates to the hardware instruction — IEEE 754 already
   mandates correct rounding for square root, so it is bit-exact on
   every compliant platform by construction.
+- **`log1p` and activations** (`activate.rs`, mirrored in
+  `reference.py`). `log1p` is a fixed 20-term series for `|x| < 1/16`
+  and `ln(1+x)` in double-double otherwise; `log1p(-0) = -0`,
+  `log1p(-1) = -∞`, `x < -1` is NaN. `sigmoid` is
+  `1/(1+exp(-x))` for `x ≥ 0` and `exp(x)/(1+exp(x))` otherwise, and
+  saturates to `1` at `+40` and to `+0` at `-750` (the `exp` cutoff).
+  `softplus(x) = x + log1p(exp(-x))` for `0 < x < 40` and
+  `log1p(exp(x))` for `x ≤ 0`; it is exactly `x` for `x ≥ 40`.
+  `log_sigmoid(x) = -softplus(-x)`. `silu(x) = x·sigmoid(x)`, with
+  signed zero preserved and `-∞` mapping to `-0`. `gelu` is
+  `0.5·x·(1+erf(x/√2))` — the error-function form, not the tanh
+  approximation. `|x/√2| ≤ 4` uses the erf series; larger positive
+  arguments subtract an erfc continued fraction; the negative tail
+  (`x > -50`) scales `exp(-z²)` through `k·ln2` so subnormals near
+  `x ≈ -38` are not flushed early, and `x ≤ -50` (and `-∞`) is `-0`.
+  `x ≥ 10` is exactly `x`. The f32 entry points preserve an f32 NaN
+  payload and signed zero, then return one cast of the f64 result —
+  the same double-rounding route the golden generator and
+  `bem exhaustive` compare against.
 - **Rounding out:** DD→f64 is a single f64 addition of the pair (the
   pair's exact sum). DD→f32 uses a midpoint/step-to-neighbour method —
   the pair is compared against the exact f32 midpoints adjacent to the

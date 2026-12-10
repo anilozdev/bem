@@ -8,6 +8,35 @@ The workspace version is declared in `Cargo.toml` (`workspace.package.version = 
 
 ## [Unreleased]
 
+### Added
+
+- **`log1p` and scalar activations** (`sigmoid`, `log_sigmoid`,
+  `softplus`, `silu`, `gelu`) for `f32` and `f64`, on the existing
+  double-double engine with one final rounding. GELU is the exact
+  `0.5·x·(1+erf(x/√2))` form, not the tanh approximation. Every
+  branch and threshold is a fixed constant (`log1p` series for
+  `|x| < 1/16`; sigmoid saturates at `+40` / `-750`; softplus is
+  linear for `x ≥ 40`; gelu is linear for `x ≥ 10` and flushes to
+  `-0` for `x ≤ -50`). f32 is one cast of the f64 result, which is
+  the route the golden vectors and `bem exhaustive` already check.
+  Signed zero is preserved (`log1p(-0) = -0`, `silu(±0) = ±0`,
+  `gelu(±0) = ±0`, `gelu(-∞) = -0`).
+- C ABI: `bem_log1p_{f32,f64}`, `bem_sigmoid_{f32,f64}`,
+  `bem_log_sigmoid_{f32,f64}`, `bem_softplus_{f32,f64}`,
+  `bem_silu_{f32,f64}`, `bem_gelu_{f32,f64}` (declared in `bem.h`;
+  no new `*_buf` symbols). Python: matching `bem_py` wrappers and a
+  pure-Python mirror in `reference.py`.
+- CLI: `bem eval` accepts the six names; `bem exhaustive --fn` accepts
+  them (and `all` expands to include them). `log1p`'s host oracle is
+  `ln_1p`; the activations have no host `std` equivalent.
+- Golden vectors and the differential suite cover the six functions
+  (3,032 checks, max ULP = 0). The fingerprint manifest appends
+  twelve lines after `stft_mel_conv_istft_f32`; the previous 40 lines
+  (3,125 bytes) are an unchanged prefix whose SHA-256 is still
+  `e5a2be0820033bc350a4bfe7451527b3fce76fb64683c14696815e43b12bbbd2`.
+  New manifest: 52 lines, 4,043 bytes, SHA-256
+  `fa79b69dbe5c273a6d6cf195417488c8d8b95a796aefd473016f2e55ff8c0353`.
+
 ## [0.1.0] - 2026-12-10
 
 Initial release. BEM is a zero-dependency, `std`-only Rust workspace

@@ -27,11 +27,15 @@ all four by contract:
   deterministic binary-tree combine: invariant to SIMD width, thread
   count, and alignment.
 - **Self-contained transcendentals** — `exp`, `exp2`, `expm1`, `ln`,
-  `log2`, `sin`, `cos`, `tanh`, `erf`, `pow` evaluated in
+  `log2`, `log1p`, `sin`, `cos`, `tanh`, `erf`, `pow`, and the scalar
+  activations `sigmoid`, `log_sigmoid`, `softplus`, `silu`, `gelu`
+  (exact `erf` form, not the tanh approximation) evaluated in
   double-double arithmetic (~106-bit significand) with runtime-computed
   constants; sin/cos argument reduction uses exact big-integer
   (Payne–Hanek-style) arithmetic, accurate at any magnitude. No host
   `libm` anywhere (`sqrt` uses the IEEE-mandated hardware operation).
+  Every activation threshold is a fixed constant, so the branch taken
+  does not depend on the OS, compiler, or CPU.
 
 ## Layout
 
@@ -140,7 +144,7 @@ release builds produce identical bytes.
 - Golden vectors vs mpmath at 80 digits: **0 mismatches**
   (`cargo test -p bem-elem --test vectors`).
 - Cross-language differential (Rust vs pure-Python mirror):
-  1,897 checks, **max ULP = 0** (`run_differential.py`).
+  3,032 checks, **max ULP = 0** (`run_differential.py`).
 - Chained drift: 10,000-step Lorenz bit-identical at steps
   1000/5000/10000 across Rust and Python; STFT-chain SHA-256 identical.
 - Exhaustive f32 sweeps over all 2³² patterns, parallel and

@@ -38,7 +38,21 @@ fn flag_form_and_all_expansion() {
     assert_eq!(p.stride, 65537);
     assert_eq!(p.sample_limit, 4);
     let all = parse_sweep_args(owned(&["--fn", "all"]).into_iter()).expect("all");
-    assert_eq!(names(&all), vec!["tanh", "exp", "sin", "erf"]);
+    assert_eq!(
+        names(&all),
+        vec![
+            "tanh",
+            "exp",
+            "sin",
+            "erf",
+            "log1p",
+            "sigmoid",
+            "log_sigmoid",
+            "softplus",
+            "silu",
+            "gelu",
+        ]
+    );
 }
 
 #[test]

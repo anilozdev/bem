@@ -99,6 +99,23 @@ Memory-layout rules:
 - All functions are pure and thread-safe given disjoint buffers;
   results do not depend on thread count, SIMD width, or OS.
 
+## Scalar activations
+
+`log1p` and the ML activations are scalar-only (no `*_buf` variants).
+f32 is one round-to-nearest cast of the f64 result. Thresholds are
+fixed: sigmoid saturates at `+40` / `-750`, softplus is linear for
+`x ≥ 40`, gelu is `0.5*x*(1+erf(x/sqrt(2)))` and is linear for
+`x ≥ 10`.
+
+| Symbol | Meaning |
+|---|---|
+| `bem_log1p_f32` / `bem_log1p_f64` | `ln(1+x)`; `-0` stays `-0`; `-1` is `-inf`; `x < -1` is NaN |
+| `bem_sigmoid_f32` / `bem_sigmoid_f64` | `1/(1+exp(-x))`, overflow-safe |
+| `bem_log_sigmoid_f32` / `bem_log_sigmoid_f64` | `ln(sigmoid(x)) = -softplus(-x)` |
+| `bem_softplus_f32` / `bem_softplus_f64` | `ln(1+exp(x))` |
+| `bem_silu_f32` / `bem_silu_f64` | `x·sigmoid(x)`; signed zero preserved |
+| `bem_gelu_f32` / `bem_gelu_f64` | exact erf GELU, not the tanh approximation |
+
 ## Troubleshooting
 
 - **`libbem.so`/`bem.dll` not found at runtime** — add `target/release`

@@ -859,6 +859,263 @@ def pow_f32(x, y):
     return _pow_dd(xf, yf).to_f32()
 
 
+# ---------------------------------------------------------------- log1p and activations
+#
+# Branch structure, thresholds, series length, and continued-fraction
+# depth match crates/bem-elem/src/activate.rs. f32 is one cast of the
+# f64 result (the double-rounding route the golden generator and the
+# exhaustive sweep both compare against).
+
+_LOG1P_SERIES_MAX = 0.0625
+_LOG1P_SERIES_TERMS = 20
+_SIGMOID_ONE = 40.0
+_SIGMOID_ZERO = -750.0
+_SOFTPLUS_LINEAR = 40.0
+_GELU_LINEAR = 10.0
+_GELU_FLUSH = -50.0
+_GELU_ERF_Z = 4.0
+_ROUND_MAGIC = 4503599627370496.0  # 2^52, ties-to-even, |y| < 2^51
+
+_INV_SQRT2 = None
+_SQRT_PI = None
+_SQRT_2PI = None
+
+
+def _inv_sqrt2():
+    global _INV_SQRT2
+    if _INV_SQRT2 is None:
+        _INV_SQRT2 = DD.from_f64(2.0).sqrt().scale_pow2(-1)
+    return _INV_SQRT2
+
+
+def _sqrt_pi():
+    global _SQRT_PI
+    if _SQRT_PI is None:
+        _SQRT_PI = pi_dd().sqrt()
+    return _SQRT_PI
+
+
+def _sqrt_2pi():
+    global _SQRT_2PI
+    if _SQRT_2PI is None:
+        _SQRT_2PI = pi_dd().mul_f64(2.0).sqrt()
+    return _SQRT_2PI
+
+
+def _nan_dd():
+    return DD(float("nan"), 0.0)
+
+
+def _neg_zero_dd():
+    return DD(-0.0, 0.0)
+
+
+def _round_nearest_i64(y):
+    """Mirror of cody_waite::round_nearest_i64 (magic 2^52, trunc toward 0)."""
+    return int((y + _ROUND_MAGIC) - _ROUND_MAGIC)
+
+
+def _round_ties_even_nonneg(x):
+    """Nearest integer, ties to even, for a non-negative value below 2^53."""
+    f = math.floor(x)
+    diff = x - f
+    if diff > 0.5:
+        return float(f + 1)
+    if diff < 0.5:
+        return float(f)
+    if f & 1 == 0:
+        return float(f)
+    return float(f + 1)
+
+
+def log1p_dd(x):
+    if math.isnan(x.hi):
+        return _nan_dd()
+    if x.hi == 0.0 and x.lo == 0.0:
+        return x
+    if math.isinf(x.hi):
+        return x if x.hi > 0 else _nan_dd()
+    if x.hi < -1.0 or (x.hi == -1.0 and x.lo < 0.0):
+        return _nan_dd()
+    if x.hi == -1.0 and x.lo == 0.0:
+        return DD(float("-inf"), 0.0)
+    if abs(x.hi) < _LOG1P_SERIES_MAX:
+        term = x
+        total = x
+        neg = x.neg()
+        for k in range(2, _LOG1P_SERIES_TERMS + 1):
+            coef = (k - 1) / k
+            term = term.mul(neg).mul_f64(coef)
+            total = total.add(term)
+        return total
+    s = DD.from_f64(1.0).add(x)
+    if math.isinf(s.hi):
+        return DD(float("inf"), 0.0)
+    if s.hi == 0.0 and s.lo == 0.0:
+        return DD(float("-inf"), 0.0)
+    if s.hi < 0.0:
+        return _nan_dd()
+    return ln_dd(s)
+
+
+def sigmoid_dd(x):
+    if math.isnan(x.hi):
+        return _nan_dd()
+    if x.hi >= _SIGMOID_ONE:
+        return DD.from_f64(1.0)
+    if x.hi <= _SIGMOID_ZERO:
+        return DD.from_f64(0.0)
+    if x.hi >= 0.0:
+        e = exp_dd(x.neg())
+        return DD.from_f64(1.0).div(DD.from_f64(1.0).add(e))
+    e = exp_dd(x)
+    return e.div(DD.from_f64(1.0).add(e))
+
+
+def softplus_dd(x):
+    if math.isnan(x.hi):
+        return _nan_dd()
+    if x.hi >= _SOFTPLUS_LINEAR:
+        return x
+    if x.hi > 0.0:
+        return x.add(log1p_dd(exp_dd(x.neg())))
+    return log1p_dd(exp_dd(x))
+
+
+def log_sigmoid_dd(x):
+    return softplus_dd(x.neg()).neg()
+
+
+def silu_dd(x):
+    if math.isnan(x.hi):
+        return _nan_dd()
+    if x.hi == 0.0 and x.lo == 0.0:
+        return x
+    if x.hi >= _SIGMOID_ONE:
+        return x
+    if x.hi <= _SIGMOID_ZERO:
+        return _neg_zero_dd()
+    return x.mul(sigmoid_dd(x))
+
+
+def _erfc_depth(z_hi):
+    if z_hi >= 12.0:
+        return 24
+    if z_hi >= 8.0:
+        return 28
+    if z_hi >= 6.0:
+        return 50
+    return 80
+
+
+def _erfc_cf_denom(z):
+    n = _erfc_depth(z.hi)
+    f = z
+    for m in range(n, 0, -1):
+        f = z.add(DD.from_f64(m * 0.5).div(f))
+    return f
+
+
+def _erfc_moderate(z):
+    e = exp_dd(z.mul(z).neg())
+    return e.div(_sqrt_pi().mul(_erfc_cf_denom(z)))
+
+
+def _gelu_negative_tail(z):
+    y = z.mul(z).neg()
+    k = _round_nearest_i64(y.hi / ln2_dd().hi)
+    r = y.sub(ln2_dd().mul_f64(float(k)))
+    er = exp_dd(r)
+    f = _erfc_cf_denom(z)
+    mag = z.mul(er).div(_sqrt_2pi().mul(f))
+    if k >= -1022:
+        return mag.scale_pow2(k).to_f64()
+    shift = k + 1074
+    scaled = mag.scale_pow2(shift).to_f64()
+    n = _round_ties_even_nonneg(scaled)
+    return DD.from_f64(n).scale_pow2(-1074).to_f64()
+
+
+def gelu_dd(x):
+    if math.isnan(x.hi):
+        return _nan_dd()
+    if x.hi >= _GELU_LINEAR:
+        return x
+    if x.hi <= _GELU_FLUSH:
+        return _neg_zero_dd()
+    if x.hi == 0.0 and x.lo == 0.0:
+        return x
+    z = x.mul(_inv_sqrt2())
+    if abs(z.hi) <= _GELU_ERF_Z:
+        return x.mul_f64(0.5).mul(DD.from_f64(1.0).add(erf_dd(z)))
+    if z.hi > 0.0:
+        c = _erfc_moderate(z)
+        return x.sub(x.mul_f64(0.5).mul(c))
+    return DD.from_f64(-_gelu_negative_tail(z.neg()))
+
+
+def _f64_of(x, kernel):
+    xf = float(x)
+    if math.isnan(xf):
+        return xf
+    return kernel(DD.from_f64(xf)).to_f64()
+
+
+def _f32_of(x, kernel_f64):
+    xf = _f32(float(x))
+    if math.isnan(xf):
+        return xf
+    return _f32(kernel_f64(xf))
+
+
+def log1p_f64(x):
+    return _f64_of(x, log1p_dd)
+
+
+def log1p_f32(x):
+    return _f32_of(x, log1p_f64)
+
+
+def sigmoid_f64(x):
+    return _f64_of(x, sigmoid_dd)
+
+
+def sigmoid_f32(x):
+    return _f32_of(x, sigmoid_f64)
+
+
+def log_sigmoid_f64(x):
+    return _f64_of(x, log_sigmoid_dd)
+
+
+def log_sigmoid_f32(x):
+    return _f32_of(x, log_sigmoid_f64)
+
+
+def softplus_f64(x):
+    return _f64_of(x, softplus_dd)
+
+
+def softplus_f32(x):
+    return _f32_of(x, softplus_f64)
+
+
+def silu_f64(x):
+    return _f64_of(x, silu_dd)
+
+
+def silu_f32(x):
+    return _f32_of(x, silu_f64)
+
+
+def gelu_f64(x):
+    return _f64_of(x, gelu_dd)
+
+
+def gelu_f32(x):
+    return _f32_of(x, gelu_f64)
+
+
 # ---------------------------------------------------------------- bem-core mirror
 
 

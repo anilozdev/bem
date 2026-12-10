@@ -95,6 +95,55 @@ def run_unary():
         fx = struct.unpack("<f", struct.pack("<f", x))[0]
         check("f32.pow-negint", bem_py.to_bits_f32(bem_py.pow_f32(fx, y)),
               ref.to_bits_f32(ref.pow_f32(fx, y)), f"x={fx!r} y={y!r}")
+    # Activations use their own seed so the samples above stay put.
+    rng_act = random.Random(0xA710)
+    cases_act_f32 = {
+        "log1p": lambda r: r.uniform(-0.999, 30),
+        "sigmoid": lambda r: r.uniform(-80, 80),
+        "log_sigmoid": lambda r: r.uniform(-80, 80),
+        "softplus": lambda r: r.uniform(-80, 80),
+        "silu": lambda r: r.uniform(-80, 80),
+        "gelu": lambda r: r.uniform(-40, 20),
+    }
+    for name, gen in cases_act_f32.items():
+        rust = getattr(bem_py, f"{name}_f32")
+        pure = getattr(ref, f"{name}_f32")
+        for _ in range(140):
+            v = gen(rng_act)
+            fv = struct.unpack("<f", struct.pack("<f", v))[0]
+            check(f"f32.{name}", bem_py.to_bits_f32(rust(fv)), ref.to_bits_f32(pure(fv)), f"x={fv!r}")
+    cases_act_f64 = {
+        "log1p": lambda r: r.uniform(-0.999, 30),
+        "sigmoid": lambda r: r.uniform(-80, 80),
+        "log_sigmoid": lambda r: r.uniform(-80, 80),
+        "softplus": lambda r: r.uniform(-80, 80),
+        "silu": lambda r: r.uniform(-80, 80),
+        "gelu": lambda r: r.uniform(-40, 12),
+    }
+    for name, gen in cases_act_f64.items():
+        rust = getattr(bem_py, f"{name}_f64")
+        pure = getattr(ref, f"{name}_f64")
+        for _ in range(35):
+            v = gen(rng_act)
+            check(f"f64.{name}", f64b(rust(v)), f64b(pure(v)), f"x={v!r}")
+    # Fixed hard points: series/ln boundary, saturation, subnormal gelu tail.
+    hard = {
+        "log1p": [-0.999, -0.5, -2.0 ** -52, 2.0 ** -52, 0.0625, -0.0625, 1e-20, 10.0, 1e6],
+        "sigmoid": [-80.0, -40.0, -1.0, 0.0, 1.0, 37.0, 40.0, 80.0],
+        "log_sigmoid": [-40.0, -1.0, 0.0, 1.0, 40.0],
+        "softplus": [-40.0, -36.8256627260498, 0.0, 1.0, 33.0, 40.0],
+        "silu": [-40.0, -1.0, 0.0, 1.0, 40.0],
+        "gelu": [-40.0, -38.0, -10.0, -5.7, -4.0, 0.0, 4.0, 5.7, 8.5, 10.0],
+    }
+    for name, values in hard.items():
+        rust32 = getattr(bem_py, f"{name}_f32")
+        pure32 = getattr(ref, f"{name}_f32")
+        rust64 = getattr(bem_py, f"{name}_f64")
+        pure64 = getattr(ref, f"{name}_f64")
+        for v in values:
+            fv = struct.unpack("<f", struct.pack("<f", v))[0]
+            check(f"f32.{name}.hard", bem_py.to_bits_f32(rust32(fv)), ref.to_bits_f32(pure32(fv)), f"x={fv!r}")
+            check(f"f64.{name}.hard", f64b(rust64(v)), f64b(pure64(v)), f"x={v!r}")
 
 
 def run_dot_and_layer():

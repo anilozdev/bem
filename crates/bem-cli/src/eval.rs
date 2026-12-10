@@ -33,6 +33,12 @@ fn eval_f32(name: &str, x: f32) -> Option<f32> {
         "tanh" | "tanh_f32" => bem_elem::tanh_f32(x),
         "erf" | "erf_f32" => bem_elem::erf_f32(x),
         "sqrt" | "sqrt_f32" => bem_elem::sqrt_f32(x),
+        "log1p" | "log1p_f32" => bem_elem::log1p_f32(x),
+        "sigmoid" | "sigmoid_f32" => bem_elem::sigmoid_f32(x),
+        "log_sigmoid" | "log_sigmoid_f32" => bem_elem::log_sigmoid_f32(x),
+        "softplus" | "softplus_f32" => bem_elem::softplus_f32(x),
+        "silu" | "silu_f32" => bem_elem::silu_f32(x),
+        "gelu" | "gelu_f32" => bem_elem::gelu_f32(x),
         _ => return None,
     })
 }
@@ -49,6 +55,12 @@ fn eval_f64(name: &str, x: f64) -> Option<f64> {
         "tanh" | "tanh_f64" => bem_elem::tanh_f64(x),
         "erf" | "erf_f64" => bem_elem::erf_f64(x),
         "sqrt" | "sqrt_f64" => bem_elem::sqrt_f64(x),
+        "log1p" | "log1p_f64" => bem_elem::log1p_f64(x),
+        "sigmoid" | "sigmoid_f64" => bem_elem::sigmoid_f64(x),
+        "log_sigmoid" | "log_sigmoid_f64" => bem_elem::log_sigmoid_f64(x),
+        "softplus" | "softplus_f64" => bem_elem::softplus_f64(x),
+        "silu" | "silu_f64" => bem_elem::silu_f64(x),
+        "gelu" | "gelu_f64" => bem_elem::gelu_f64(x),
         _ => return None,
     })
 }

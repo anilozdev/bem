@@ -9,6 +9,7 @@
 
 #![deny(unsafe_code)]
 
+mod activate;
 mod batch_exp;
 mod bigint;
 mod bigint32;
@@ -35,6 +36,10 @@ mod trig;
 mod trig_batch;
 mod trig_series;
 
+pub use activate::{
+    gelu_f32, gelu_f64, log1p_f32, log1p_f64, log_sigmoid_f32, log_sigmoid_f64, sigmoid_f32,
+    sigmoid_f64, silu_f32, silu_f64, softplus_f32, softplus_f64,
+};
 pub use batch_exp::exp_f64_batch;
 pub use erf::erf_f64_batch;
 pub use exp::{exp2_f32, exp2_f64, exp_f32, exp_f64, expm1_f32, expm1_f64};
