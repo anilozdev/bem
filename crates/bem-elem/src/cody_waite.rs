@@ -91,6 +91,24 @@ pub(crate) fn two_over_pi_scaled192() -> &'static [u64; 3] {
     })
 }
 
+/// `floor((2/π) · 2^256)` as four little-endian u64 limbs, computed
+/// once by exact integer division against the runtime π (used for
+/// the 256-bit reciprocal quotient/residual in `payne_fixed.rs`).
+pub(crate) fn two_over_pi_scaled256() -> &'static [u64; 4] {
+    static C: OnceLock<[u64; 4]> = OnceLock::new();
+    C.get_or_init(|| {
+        let p = pi_scaled(384);
+        let numerator = BigUint::one().shl(256 + 384 + 1);
+        let (q, _) = numerator.divmod(&p);
+        [
+            q.limbs.first().copied().unwrap_or(0),
+            q.limbs.get(1).copied().unwrap_or(0),
+            q.limbs.get(2).copied().unwrap_or(0),
+            q.limbs.get(3).copied().unwrap_or(0),
+        ]
+    })
+}
+
 /// `2/π` in double-double, computed once from the runtime π.
 pub(crate) fn two_over_pi_dd() -> DD {
     static V: OnceLock<DD> = OnceLock::new();

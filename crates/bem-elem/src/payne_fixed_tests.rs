@@ -43,8 +43,15 @@ fn reduce_fixed_matches_slow_on_random_large() {
             panic!("reduce_fixed rejected x={x:?} e={e}");
         };
         let (rs, qs) = reduce_pi2_payne_hanek_slow(x);
-        assert_eq!(r.hi.to_bits(), rs.hi.to_bits(), "r.hi at x={x:?} e={e}");
-        assert_eq!(r.lo.to_bits(), rs.lo.to_bits(), "r.lo at x={x:?} e={e}");
+        // The 256-bit reciprocal path's residual agrees with the
+        // exact integer residual to ~2^-100 (a few DD ulps), not
+        // necessarily bit-for-bit; q must match exactly.
+        let diff = r.sub(rs);
+        assert!(
+            diff.hi.abs() < 1e-27 && diff.lo.abs() < 1e-27,
+            "r diff {} at x={x:?} e={e}",
+            diff.hi
+        );
         assert_eq!(q, qs, "q at x={x:?} e={e}");
         checked += 1;
     }
@@ -67,8 +74,12 @@ fn reduce_fixed_matches_slow_near_half_boundaries() {
                 continue;
             };
             let (rs, qs) = reduce_pi2_payne_hanek_slow(x);
-            assert_eq!(r.hi.to_bits(), rs.hi.to_bits(), "r.hi at x={x:?} m={m}");
-            assert_eq!(r.lo.to_bits(), rs.lo.to_bits(), "r.lo at x={x:?} m={m}");
+            let diff = r.sub(rs);
+            assert!(
+                diff.hi.abs() < 1e-27 && diff.lo.abs() < 1e-27,
+                "r diff {} at x={x:?} m={m}",
+                diff.hi
+            );
             assert_eq!(q, qs, "q at x={x:?} m={m}");
         }
     }

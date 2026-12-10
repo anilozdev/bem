@@ -17,7 +17,7 @@
 
 use crate::bigint::pi_scaled;
 use crate::bigint32::{shift_left32, shift_right32, top_index32};
-use crate::cody_waite::two_over_pi_scaled192;
+use crate::cody_waite::{two_over_pi_scaled192, two_over_pi_scaled256};
 use crate::dd::{mul_pow2, DD};
 use std::cmp::Ordering;
 use std::sync::OnceLock;
@@ -351,6 +351,53 @@ fn scaled_to_dd_fixed(mag: &[u64; 8], neg: bool, scale_bits: usize) -> DD {
     )
 }
 
+/// π/2 in DD (exact halving of `pi_dd`), cached.
+fn pi_2_dd_cached() -> DD {
+    static V: OnceLock<DD> = OnceLock::new();
+    *V.get_or_init(|| crate::dd::pi_dd().mul_f64(0.5))
+}
+
+/// Exact quotient and signed fractional part from the 256-bit
+/// reciprocal product `P = M · floor((2/π)·2^256)`: with
+/// `shift = 308 − e`, `y = x·2/π ≈ P / 2^shift`, `k = round(y)`,
+/// and `frac = y − k ∈ [−0.5, 0.5]` extracted to DD accuracy
+/// (top 53 + next 53 bits of the remainder). The residual is
+/// then `frac · (π/2)` in DD — no big multiply needed. The
+/// `C` truncation error in `y` is `< 2^(e−255)` (< 2⁻¹²⁷ for
+/// `e ≤ 127`), so the result agrees with the exact integer
+/// residual to ~2⁻¹⁰⁰. Returns `None` near the `.5` boundary
+/// (same 2⁻⁴⁰ guard as the 192-bit path).
+fn reciprocal_quotient256(mant: u64, e: i32) -> Option<(u128, DD)> {
+    let c = two_over_pi_scaled256();
+    let mut acc = [0u128; 8];
+    for (i, limb) in c.iter().enumerate() {
+        let prod = mant as u128 * *limb as u128;
+        if let Some(slot) = acc.get_mut(i) {
+            *slot += prod as u64 as u128;
+        }
+        if let Some(slot) = acc.get_mut(i + 1) {
+            *slot += prod >> 64;
+        }
+    }
+    let p = carry_propagate(&acc);
+    let shift = (308 - e) as usize;
+    let field = bits_at(&p, shift - 40, 40);
+    if field == (1u64 << 39) || field == (1u64 << 39) - 1 {
+        return None;
+    }
+    let lo = bits_at(&p, shift, 64) as u128;
+    let hi = bits_at(&p, shift + 64, 64) as u128;
+    let mut k = lo | (hi << 64);
+    let frac_hi = mul_pow2(bits_at(&p, shift - 53, 53) as f64, -53);
+    let frac_lo = mul_pow2(bits_at(&p, shift - 106, 53) as f64, -106);
+    let frac = DD::new(frac_hi, frac_lo);
+    if bits_at(&p, shift - 1, 1) == 1 {
+        k = k.checked_add(1)?;
+        return Some((k, frac.sub_f64(1.0)));
+    }
+    Some((k, frac))
+}
+
 /// Exact quotient `k = round(x·2/π)` via the 192-bit reciprocal:
 /// `P = M · floor((2/π)·2^192)` (244 bits), `k` is `P` rounded at
 /// bit `244−e`. Returns `None` when the fractional part lies
@@ -413,6 +460,13 @@ pub(crate) fn reduce_fixed(x: f64) -> Option<(DD, u64)> {
         if let Some(slot) = big_x.get_mut(word + 1) {
             *slot = mant >> (64 - bit);
         }
+    }
+    // Fastest path: 256-bit reciprocal quotient + fractional-part
+    // residual `frac · (π/2)` in DD (agrees with the exact integer
+    // residual to ~2^-100; oracle-tested against the slow path).
+    if let Some((k, frac)) = reciprocal_quotient256(mant, e) {
+        let r = frac.mul(pi_2_dd_cached());
+        return Some((r, (k & 3) as u64));
     }
     // Fast path: exact reciprocal quotient + one exact multiply
     // for the residual (identical `(r, q)` outside the guard).
