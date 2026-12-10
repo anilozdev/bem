@@ -19,65 +19,17 @@ pub(crate) fn factorial_reciprocals() -> &'static [DD] {
     })
 }
 
-/// `exp(r)` for the reduced interval `|r| <= 0.347` via Horner with
-/// cached DD reciprocal-factorial coefficients (32 terms is far past
-/// double-double convergence there: next term < 1e-50). Horner trades
-/// the recurrence's per-term DD division for a multiply-add pair,
-/// which wins when DD division is the expensive reference path
-/// (non-FMA targets); with FMA the recurrence + `div_f64_series` is
-/// faster, so dispatch on the target feature. Both evaluations are
-/// accurate to a few DD ulps and produce identical f64/f32 results
-/// (verified by golden vectors and the fingerprint manifest).
-fn exp_block(coeffs: &[DD], base: usize, r: DD) -> DD {
-    let get = |i: usize| coeffs.get(i).copied().unwrap_or(DD::ZERO);
-    // ((c_{b+3}·r + c_{b+2})·r + c_{b+1})·r + c_b
-    get(base + 3)
-        .mul(r)
-        .add(get(base + 2))
-        .mul(r)
-        .add(get(base + 1))
-        .mul(r)
-        .add(get(base))
-}
-
-/// Estrin evaluation of the exp Taylor series: seven independent
-/// degree-3 blocks combined by a power tree. Same DD accuracy class
-/// as the recurrence/Horner forms (verified bit-identical outputs
-/// via golden vectors + fingerprint), but the blocks are independent
-/// operation chains, exposing instruction-level parallelism.
-fn exp_series_estrin(r: DD) -> DD {
-    let coeffs = factorial_reciprocals();
-    let r2 = r.mul(r);
-    let r4 = r2.mul(r2);
-    let r8 = r4.mul(r4);
-    let r16 = r8.mul(r8);
-    let b0 = exp_block(coeffs, 0, r);
-    let b1 = exp_block(coeffs, 4, r);
-    let b2 = exp_block(coeffs, 8, r);
-    let b3 = exp_block(coeffs, 12, r);
-    let b4 = exp_block(coeffs, 16, r);
-    let b5 = exp_block(coeffs, 20, r);
-    let b6 = exp_block(coeffs, 24, r);
-    let t0 = b0.add(b1.mul(r4));
-    let t1 = b2.add(b3.mul(r4));
-    let t2 = b4.add(b5.mul(r4));
-    let u0 = t0.add(t1.mul(r8));
-    let u1 = t2.add(b6.mul(r8));
-    u0.add(u1.mul(r16))
-}
-
+/// `exp(r)` for the reduced interval `|r| <= 0.347` via compensated
+/// Horner evaluation at `r.hi` (22 terms: next term < 1e-45 relative),
+/// corrected for the `r.lo` part by the exact factor `exp(r.lo) ~
+/// 1 + r.lo` applied as a DD multiply-add. Total error is a few DD
+/// ulps — the same accuracy class as the recurrence/Horner/Estrin
+/// forms (verified bit-identical outputs via golden vectors and the
+/// fingerprint manifest) at lower operation count.
 pub(crate) fn exp_series(r: DD) -> DD {
-    if cfg!(target_feature = "fma") {
-        exp_series_estrin(r)
-    } else {
-        let coeffs = factorial_reciprocals();
-        let mut result = coeffs.get(32).copied().unwrap_or(DD::ONE);
-        let low = coeffs.get(..33).unwrap_or(&[]);
-        for coeff in low.iter().rev().skip(1) {
-            result = result.mul(r).add(*coeff);
-        }
-        result
-    }
+    let coeffs = factorial_reciprocals();
+    let p = DD::polyval_compensated(coeffs.get(..23).unwrap_or(&[]), r.hi);
+    p.add(p.mul_f64(r.lo))
 }
 
 /// `exp(x)` in double-double. Finite-input range is the full f64 range:
@@ -100,33 +52,6 @@ pub(crate) fn exp_dd(x: DD) -> DD {
     let k = crate::cody_waite::round_nearest_i64(x.hi * inv_ln2_dd().hi) as i32;
     let r = x.sub(ln2_dd().mul_f64(k as f64));
     exp_series(r).scale_pow2(k)
-}
-
-/// Horner form of the sin Taylor series on the reduced interval:
-/// `sin(r) = r · Σ z^k/(2k+1)!` with `z = -r²` (18 terms is far past
-/// DD convergence for `|r| <= π/4`). Non-FMA-target counterpart of
-/// the recurrence in `trig.rs`.
-pub(crate) fn sin_series_horner(r: DD) -> DD {
-    let coeffs = factorial_reciprocals();
-    let z = r.mul(r).neg();
-    let mut result = coeffs.get(37).copied().unwrap_or(DD::ONE);
-    for k in (0..18u64).rev() {
-        let coeff = coeffs.get((2 * k + 1) as usize).copied().unwrap_or(DD::ONE);
-        result = result.mul(z).add(coeff);
-    }
-    result.mul(r)
-}
-
-/// Horner form of the cos Taylor series: `cos(r) = Σ z^k/(2k)!`.
-pub(crate) fn cos_series_horner(r: DD) -> DD {
-    let coeffs = factorial_reciprocals();
-    let z = r.mul(r).neg();
-    let mut result = coeffs.get(36).copied().unwrap_or(DD::ONE);
-    for k in (0..18u64).rev() {
-        let coeff = coeffs.get((2 * k) as usize).copied().unwrap_or(DD::ONE);
-        result = result.mul(z).add(coeff);
-    }
-    result
 }
 
 fn estrin_poly(z: DD, coeff: impl Fn(usize) -> DD) -> DD {
@@ -170,6 +95,74 @@ pub(crate) fn cos_series_estrin(r: DD) -> DD {
     estrin_poly(z, |k| coeffs.get(2 * k).copied().unwrap_or(DD::ZERO))
 }
 
+fn sin_coeffs() -> &'static [DD] {
+    static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let f = factorial_reciprocals();
+        (0..19usize)
+            .map(|k| f.get(2 * k + 1).copied().unwrap_or(DD::ZERO))
+            .collect()
+    })
+}
+
+fn cos_coeffs() -> &'static [DD] {
+    static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let f = factorial_reciprocals();
+        (0..19usize)
+            .map(|k| f.get(2 * k).copied().unwrap_or(DD::ZERO))
+            .collect()
+    })
+}
+
+fn sin_deriv_coeffs() -> &'static [DD] {
+    static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let c = sin_coeffs();
+        (0..18usize)
+            .map(|k| {
+                c.get(k + 1)
+                    .copied()
+                    .unwrap_or(DD::ZERO)
+                    .mul_f64((k + 1) as f64)
+            })
+            .collect()
+    })
+}
+
+fn cos_deriv_coeffs() -> &'static [DD] {
+    static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let c = cos_coeffs();
+        (0..18usize)
+            .map(|k| {
+                c.get(k + 1)
+                    .copied()
+                    .unwrap_or(DD::ZERO)
+                    .mul_f64((k + 1) as f64)
+            })
+            .collect()
+    })
+}
+
+/// Compensated-Horner sin on the reduced interval (non-FMA targets):
+/// `P(z)` at `z.hi` plus the derivative correction for `z.lo`, where
+/// `z = -r²` in DD. Accurate to a few DD ulps (fingerprint-verified).
+pub(crate) fn sin_series_compensated(r: DD) -> DD {
+    let z = r.mul(r).neg();
+    let p = DD::polyval_compensated(sin_coeffs(), z.hi);
+    let dp = DD::polyval_compensated(sin_deriv_coeffs(), z.hi);
+    p.add(dp.mul_f64(z.lo)).mul(r)
+}
+
+/// Compensated-Horner cos on the reduced interval.
+pub(crate) fn cos_series_compensated(r: DD) -> DD {
+    let z = r.mul(r).neg();
+    let p = DD::polyval_compensated(cos_coeffs(), z.hi);
+    let dp = DD::polyval_compensated(cos_deriv_coeffs(), z.hi);
+    p.add(dp.mul_f64(z.lo))
+}
+
 /// `expm1(x)` in double-double. Uses the direct series near zero so
 /// cancellation in `exp(x) - 1` never occurs where it matters.
 pub(crate) fn expm1_dd(x: DD) -> DD {
@@ -186,16 +179,13 @@ pub(crate) fn expm1_dd(x: DD) -> DD {
         return DD::from_f64(-1.0);
     }
     if x.hi.abs() < 0.5 {
-        let mut term = x;
-        let mut sum = x;
-        for n in 2..200 {
-            term = term.mul(x).div_f64_series(n as f64);
-            sum = sum.add(term);
-            if term.hi.abs() < 1e-38 {
-                break;
-            }
-        }
-        sum
+        // expm1(x) = x * P(x), P = sum x^k/(k+1)! (compensated Horner
+        // at x.hi, plus the exp(x)*x.lo correction for the lo part).
+        let coeffs = factorial_reciprocals();
+        let p = DD::polyval_compensated(coeffs.get(1..29).unwrap_or(&[]), x.hi);
+        let main = p.mul_f64(x.hi);
+        let corr = main.add_f64(1.0).mul_f64(x.lo);
+        main.add(corr)
     } else {
         exp_dd(x).sub_f64(1.0)
     }

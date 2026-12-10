@@ -242,6 +242,27 @@ impl DD {
         }
     }
 
+    /// Compensated (error-tracked) Horner evaluation of a polynomial
+    /// with DD coefficients at a scalar `x` (Graillat–Langlois–Maridet
+    /// "accurate Horner"): each step splits the product with
+    /// `two_prod` and the sum with `two_sum`, accumulating every local
+    /// rounding error into a single f64 error word `e`. The result is
+    /// accurate to ~2^-100 relative — DD-class accuracy at roughly
+    /// half the operation count of DD multiply-add steps.
+    pub(crate) fn polyval_compensated(coeffs: &[DD], x: f64) -> DD {
+        let top = coeffs.last().copied().unwrap_or(DD::ONE);
+        let mut p = top.hi;
+        let mut e = top.lo;
+        for coeff in coeffs.iter().rev().skip(1) {
+            let (prod, pi_err) = two_prod(p, x);
+            let (sum, sigma) = two_sum(prod, coeff.hi);
+            e = e * x + pi_err;
+            e = e + sigma + coeff.lo;
+            p = sum;
+        }
+        DD::new(p, e)
+    }
+
     /// Multiply by `2^k` (exact unless the result under/overflows f64).
     pub fn scale_pow2(self, k: i32) -> DD {
         DD {

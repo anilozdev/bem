@@ -21,16 +21,32 @@ fn odd_reciprocals() -> &'static [DD] {
     })
 }
 
-/// `2*atanh(z)` via Horner in `z^2` (non-FMA targets; `|z| <= 0.172`
-/// after range reduction, so 30 terms is far past DD convergence).
+/// Derivative coefficients `(k+1)/(2k+3)` for the atanh Horner form.
+fn odd_deriv_coeffs() -> &'static [DD] {
+    static TABLE: std::sync::OnceLock<Vec<DD>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let c = odd_reciprocals();
+        (0..30usize)
+            .map(|k| {
+                c.get(k + 1)
+                    .copied()
+                    .unwrap_or(DD::ZERO)
+                    .mul_f64((k + 1) as f64)
+            })
+            .collect()
+    })
+}
+
+/// `2*atanh(z)` via compensated Horner in `w = z^2` (non-FMA targets;
+/// `|z| <= 0.172` after range reduction, so 30 terms is far past DD
+/// convergence), with the derivative correction for `w.lo`.
 fn atanh_horner_two(z: DD) -> DD {
     let w = z.mul(z);
     let coeffs = odd_reciprocals();
-    let mut result = coeffs.get(30).copied().unwrap_or(DD::ONE);
-    for coeff in coeffs.get(..30).unwrap_or(&[]).iter().rev() {
-        result = result.mul(w).add(*coeff);
-    }
-    result.mul(z).mul_f64(2.0)
+    let p = DD::polyval_compensated(coeffs.get(..30).unwrap_or(&[]), w.hi);
+    let dp = DD::polyval_compensated(odd_deriv_coeffs(), w.hi);
+    let p2 = p.add(dp.mul_f64(w.lo));
+    p2.mul(z).mul_f64(2.0)
 }
 
 /// `ln(x)` in double-double for finite `x > 0`.
