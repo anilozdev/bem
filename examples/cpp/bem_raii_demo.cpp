@@ -8,11 +8,11 @@
 //
 // Build & run (from the repository root, after
 // `cargo build --release -p bem-ffi`):
-//   Linux:   g++ -std=c++17 -Wall -Wextra -Werror -Icrates/bem-ffi/include \
-//              examples/cpp/bem_raii_demo.cpp -Ltarget/release -lbem \
+//   Linux:   g++ -std=c++17 -Wall -Wextra -Werror -Icrates/bem-ffi/include
+//              examples/cpp/bem_raii_demo.cpp -Ltarget/release -lbem
 //              -Wl,-rpath,$PWD/target/release -o /tmp/bem_raii_demo && /tmp/bem_raii_demo
-//   macOS:   clang++ -std=c++17 -Wall -Wextra -Werror -Icrates/bem-ffi/include \
-//              examples/cpp/bem_raii_demo.cpp -Ltarget/release -lbem \
+//   macOS:   clang++ -std=c++17 -Wall -Wextra -Werror -Icrates/bem-ffi/include
+//              examples/cpp/bem_raii_demo.cpp -Ltarget/release -lbem
 //              -Wl,-rpath,$PWD/target/release -o /tmp/bem_raii_demo && /tmp/bem_raii_demo
 //   Windows: see docs/FFI_INTEGRATION.md (cl /std:c++17 + bem.dll.lib).
 
