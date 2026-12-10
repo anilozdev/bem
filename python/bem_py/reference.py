@@ -321,6 +321,20 @@ def _exp_series(r):
     return total
 
 
+_TURNS16 = None
+
+
+def _sixteenth_turns():
+    global _TURNS16
+    if _TURNS16 is None:
+        c1 = _exp_series(ln2_dd().mul_f64(0.0625))
+        table = [DD.from_f64(1.0)]
+        for _ in range(15):
+            table.append(table[-1].mul(c1))
+        _TURNS16 = table
+    return _TURNS16
+
+
 def exp_dd(x):
     if math.isnan(x.hi):
         return x
@@ -329,11 +343,13 @@ def exp_dd(x):
     if x.hi < -750.0:
         return DD(0.0, 0.0)
     inv = _inv_ln2_dd()
-    k = int(round(x.hi * inv.hi))  # Rust round(): half away from zero
+    # Reduction modulo ln2/16, mirroring exp.rs: k16 = round(x*16/ln2),
+    # r = x - k16*(ln2/16), quarter-turn restored from the table.
+    k16 = int(round(x.hi * inv.hi * 16.0))
     # Python round() is banker's; exact .5 cases do not occur for the
-    # irrational multiplier in practice, and r stays within +-0.36 either way.
-    r = x.sub(ln2_dd().mul_f64(float(k)))
-    return _exp_series(r).scale_pow2(k)
+    # irrational multiplier in practice, and r stays tiny either way.
+    r = x.sub(ln2_dd().mul_f64(0.0625).mul_f64(float(k16)))
+    return _exp_series(r).mul(_sixteenth_turns()[k16 % 16]).scale_pow2(k16 // 16)
 
 
 def expm1_dd(x):
