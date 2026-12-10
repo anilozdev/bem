@@ -90,7 +90,10 @@ unsafe fn batch_p512(
     derivs: &[DD],
 ) -> (__m512d, __m512d) {
     let (p_hi, p_lo) = polyval_compensated512(coeffs, z_hi);
-    let dp = crate::simd_exp::polyval_f64_512(derivs, z_hi);
+    // dp capped at 8 terms (see scalar sin/cos: omitted dp tail
+    // times z.lo contributes ≲1e-34 to the result).
+    let dp_terms = derivs.get(..derivs.len().min(8)).unwrap_or(&[]);
+    let dp = crate::simd_exp::polyval_f64_512(dp_terms, z_hi);
     let (c_hi, c_lo) = dd_mul_f64_512(dp, _mm512_set1_pd(0.0), z_lo);
     dd_add512(p_hi, p_lo, c_hi, c_lo)
 }

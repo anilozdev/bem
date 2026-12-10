@@ -61,11 +61,15 @@ pub(crate) fn cos_deriv_coeffs() -> &'static [DD] {
 /// `P(z)` at `z.hi` plus the derivative correction for `z.lo`, where
 /// `z = -r²` in DD. Accurate to a few DD ulps (fingerprint-verified).
 pub(crate) fn trig_deg(ar: f64) -> usize {
-    // First omitted term (sin and cos) is < ~1e-34 at the two
-    // lower tier bounds and < ~4e-33 (cos) at the top
-    // (z = ar² ≤ 0.0625 / 0.25 / 0.617; mpmath-prototyped).
-    if ar <= 0.25 {
+    // First omitted term (sin and cos) is < ~1e-32 at every tier
+    // bound (z = ar² ≤ 0.0156 / 0.0625 / 0.141 / 0.25 / 0.617;
+    // mpmath-prototyped; the cos series is always the tight one).
+    if ar <= 0.125 {
+        8
+    } else if ar <= 0.25 {
         10
+    } else if ar <= 0.375 {
+        11
     } else if ar <= 0.5 {
         12
     } else {
@@ -92,7 +96,10 @@ pub(crate) fn sin_series_compensated(r: DD) -> DD {
     let deg = trig_deg(r.hi.abs());
     let z = r.mul(r).neg();
     let p = DD::polyval_compensated_qts(sin_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
-    let dp = polyval_f64(sin_deriv_coeffs().get(..deg).unwrap_or(&[]), z.hi);
+    // dp is capped at 8 terms: the omitted dp tail (≤ ~2e-18
+    // absolute at |z| ≤ 0.617) times z.lo (≤ ~3e-17) contributes
+    // ≲1e-34 to P — far below DD epsilon.
+    let dp = polyval_f64(sin_deriv_coeffs().get(..deg.min(8)).unwrap_or(&[]), z.hi);
     p.add(DD::from_f64(dp).mul_f64(z.lo)).mul(r)
 }
 
@@ -101,6 +108,6 @@ pub(crate) fn cos_series_compensated(r: DD) -> DD {
     let deg = trig_deg(r.hi.abs());
     let z = r.mul(r).neg();
     let p = DD::polyval_compensated_qts(cos_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
-    let dp = polyval_f64(cos_deriv_coeffs().get(..deg).unwrap_or(&[]), z.hi);
+    let dp = polyval_f64(cos_deriv_coeffs().get(..deg.min(8)).unwrap_or(&[]), z.hi);
     p.add(DD::from_f64(dp).mul_f64(z.lo))
 }
