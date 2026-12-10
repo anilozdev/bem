@@ -33,7 +33,24 @@ fn erf_coeffs() -> &'static [DD] {
     })
 }
 
-fn erf_horner(x: DD) -> DD {
+/// Derivative coefficients `(k+1) · b_{k+1}` for the compensated
+/// correction term.
+fn erf_deriv_coeffs() -> &'static [DD] {
+    static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let c = erf_coeffs();
+        (0..255usize)
+            .map(|k| {
+                c.get(k + 1)
+                    .copied()
+                    .unwrap_or(DD::ZERO)
+                    .mul_f64((k + 1) as f64)
+            })
+            .collect()
+    })
+}
+
+fn erf_compensated(x: DD) -> DD {
     let ax = x.hi.abs();
     // Degrees chosen so the first omitted term is < ~1e-31 (absolute,
     // in erf units) at the tier boundary — orders below f64/f32
@@ -49,13 +66,13 @@ fn erf_horner(x: DD) -> DD {
     } else {
         32
     };
+    // P(z) at z.hi via compensated Horner, plus P'(z.hi)·z.lo
+    // correction for the DD square's lo part.
     let z = x.mul(x);
-    let coeffs = erf_coeffs();
-    let mut result = coeffs.get(deg).copied().unwrap_or(DD::ONE);
-    for coeff in coeffs.get(..deg).unwrap_or(&[]).iter().rev() {
-        result = result.mul(z).add(*coeff);
-    }
-    result.mul(x).mul(erf_factor())
+    let p = DD::polyval_compensated(erf_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
+    let dp = DD::polyval_compensated(erf_deriv_coeffs().get(..deg).unwrap_or(&[]), z.hi);
+    let p2 = p.add(dp.mul_f64(z.lo));
+    p2.mul(x).mul(erf_factor())
 }
 
 /// `erf(x)` in double-double. Maclaurin series; for `|x| > 6` the result
@@ -67,5 +84,5 @@ pub(crate) fn erf_dd(x: DD) -> DD {
     if x.hi < -6.0 {
         return DD::ONE.neg();
     }
-    erf_horner(x)
+    erf_compensated(x)
 }
