@@ -47,7 +47,11 @@ fn atanh_horner_two(z: DD) -> DD {
     let coeffs = odd_reciprocals();
     // Adaptive degree by w (tail < ~6e-33 in P at each bound).
     let aw = w.hi.abs();
-    let deg = if aw <= 0.0018 {
+    let deg = if aw <= 3.0e-5 {
+        7
+    } else if aw <= 0.000117 {
+        8
+    } else if aw <= 0.0018 {
         12
     } else if aw <= 0.0074 {
         15
@@ -63,6 +67,37 @@ fn atanh_horner_two(z: DD) -> DD {
     ));
     let p2 = p.add(dp.mul_f64(w.lo));
     p2.mul(z).mul_f64(2.0)
+}
+
+/// Geometric mantissa table for ln: grid points `2^(j/32)`,
+/// j = −16..16, with their DD logs and boundary thresholds
+/// (f64 midpoints in log scale) for nearest-point selection.
+struct LnTable {
+    ln: [DD; 33],
+    m1: [DD; 33],
+    thresh: [f64; 32],
+}
+
+fn ln_table() -> &'static LnTable {
+    static TABLE: std::sync::OnceLock<LnTable> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut ln = [DD::ZERO; 33];
+        let mut m1 = [DD::ONE; 33];
+        for (idx, slot) in ln.iter_mut().enumerate() {
+            let frac = (idx as i32 - 16) as f64 * 0.03125;
+            *slot = ln2_dd().mul_f64(frac);
+        }
+        for (idx, slot) in m1.iter_mut().enumerate() {
+            let l = ln.get(idx).copied().unwrap_or(DD::ZERO);
+            *slot = crate::exp::exp_dd(l);
+        }
+        let mut thresh = [0.0f64; 32];
+        for (idx, slot) in thresh.iter_mut().enumerate() {
+            let frac = (idx as i32 - 16) as f64 * 0.03125 + 0.015625;
+            *slot = crate::exp::exp_dd(ln2_dd().mul_f64(frac)).to_f64();
+        }
+        LnTable { ln, m1, thresh }
+    })
 }
 
 /// `ln(x)` in double-double for finite `x > 0`.
@@ -88,10 +123,16 @@ pub(crate) fn ln_dd(x: DD) -> DD {
         m = m.scale_pow2(-1);
         e += 1;
     }
-    // ln(m) = 2*atanh((m-1)/(m+1))
-    let z = m.sub_f64(1.0).div_compensated(m.add_f64(1.0));
-    let ln_m = atanh_horner_two(z);
-    ln_m.add(ln2_dd().mul_f64(e as f64))
+    // ln(m) = ln(m1) + 2*atanh((m-m1)/(m+m1)) with m1 the nearest
+    // geometric grid point (32nd-roots of two): |z| ≤ ~0.011, so
+    // the atanh series needs only ~7-8 terms. One division total:
+    // (m-m1)/(m+m1) equals (m2-1)/(m2+1) for m2 = m/m1.
+    let table = ln_table();
+    let idx = table.thresh.partition_point(|&t| m.hi >= t);
+    let ln1 = table.ln.get(idx).copied().unwrap_or(DD::ZERO);
+    let m1 = table.m1.get(idx).copied().unwrap_or(DD::ONE);
+    let z = m.sub(m1).div_compensated(m.add(m1));
+    atanh_horner_two(z).add(ln1).add(ln2_dd().mul_f64(e as f64))
 }
 
 /// `log2(x)` in double-double for finite `x > 0`.
