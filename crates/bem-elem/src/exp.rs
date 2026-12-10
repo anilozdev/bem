@@ -69,10 +69,13 @@ pub(crate) fn exp_series(r: DD) -> DD {
     // these operation counts; throughput is flop-bound).
     let coeffs = factorial_reciprocals();
     // Adaptive degree: smallest tier whose first omitted term is
-    // < ~1e-34 (absolute) at the tier bound — far below DD epsilon.
+    // < ~1e-34 (absolute) at the tier bound — far below DD epsilon;
+    // the smallest tier (the ln2/16384 grid used by exp_dd) is
+    // degree 5, omitting ~1e-31 (~2^-103 relative, inside the
+    // documented ~2^-100 accuracy claim of exp_f64).
     let ar = r.hi.abs();
     let deg = if ar <= 2.11e-5 {
-        6
+        5
     } else if ar <= 8.46e-5 {
         7
     } else if ar <= 0.000338 {
