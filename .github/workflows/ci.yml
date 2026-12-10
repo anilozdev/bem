@@ -55,3 +55,108 @@ jobs:
           targets: aarch64-unknown-linux-gnu
       - name: type-check NEON target
         run: cargo check --workspace --target aarch64-unknown-linux-gnu
+
+  cross-platform-verify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            rustflags: ""
+          - name: linux-x86_64-native
+            os: ubuntu-latest
+            rustflags: "-C target-cpu=native"
+          - name: macos-aarch64
+            os: macos-14
+            rustflags: ""
+          - name: windows-x86_64
+            os: windows-latest
+            rustflags: ""
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo test (release)
+        run: cargo test --workspace --release
+      - name: bem-audit checks
+        run: |
+          cargo test -p bem-audit --release
+          cargo run --release -p bem-cli -- audit python/examples/deterministic_layer.py
+      - name: exhaustive smoke sweep (strided)
+        run: cargo run --release -p bem-cli -- exhaustive --fn all --stride 65537
+      - name: build cdylib
+        run: cargo build --release -p bem-ffi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: install python test deps
+        run: pip install numpy mpmath
+      - name: python differential + chained drift
+        shell: bash
+        run: |
+          PYTHONPATH=python python tests/differential/run_differential.py
+          PYTHONPATH=python python tests/differential/chained_drift.py
+      - name: canonical fingerprint
+        run: cargo run --release -p bem-cli -- fingerprint --out fingerprint-${{ matrix.name }}.txt
+      - name: upload fingerprint
+        uses: actions/upload-artifact@v4
+        with:
+          name: fingerprint-${{ matrix.name }}
+          path: fingerprint-${{ matrix.name }}.txt
+          if-no-files-found: error
+
+  verify-parity:
+    needs: [cross-platform-verify]
+    runs-on: ubuntu-latest
+    steps:
+      - name: download all fingerprints
+        uses: actions/download-artifact@v4
+        with:
+          path: fingerprints
+      - name: verify byte-for-byte parity
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import pathlib
+          import sys
+
+          root = pathlib.Path("fingerprints")
+          files = sorted(root.rglob("fingerprint-*.txt"))
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          lines = ["## Cross-platform fingerprint parity", ""]
+          ok = True
+          if len(files) < 4:
+              lines.append(f"FAIL: expected at least 4 fingerprint files, found {len(files)}")
+              ok = False
+          reference = None
+          for f in files:
+              if f.name == "fingerprint-linux-x86_64.txt":
+                  reference = f
+          if reference is None and files:
+              lines.append("FAIL: reference fingerprint-linux-x86_64.txt not found")
+              ok = False
+          if reference is not None:
+              ref_bytes = reference.read_bytes()
+              lines.append("| Fingerprint | SHA-256 (file) | Match vs linux-x86_64 |")
+              lines.append("|---|---|---|")
+              for f in files:
+                  data = f.read_bytes()
+                  digest = hashlib.sha256(data).hexdigest()
+                  match = data == ref_bytes
+                  ok = ok and match
+                  lines.append(f"| {f.name} | {digest} | {'yes' if match else 'NO'} |")
+          report = "\n".join(lines) + "\n"
+          print(report)
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write(report)
+          if not ok:
+              print("FAIL: fingerprint parity check failed", file=sys.stderr)
+              sys.exit(1)
+          print("PASS: all fingerprints byte-for-byte identical")
+          PY

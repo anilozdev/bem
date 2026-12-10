@@ -107,6 +107,24 @@ Options: `--filter <name>` (substring), `--format table|csv`,
 `--iters <n>` (samples, default 21), `--warmup <n>` (default 3).
 Debug builds print a warning to stderr — always benchmark `--release`.
 
+## Cross-platform bit-determinism fingerprint
+
+`bem fingerprint` emits a canonical, LF-only manifest of SHA-256
+digests (no timestamps/paths/hostnames) over deterministic
+`bem-core`/`bem-elem`/chained-drift workloads:
+
+```sh
+cargo run --release -p bem-cli -- fingerprint --out fingerprint.txt
+```
+
+CI's `cross-platform-verify` matrix (Linux x86_64 default + native,
+macOS aarch64, Windows x86_64) runs the full suite plus a strided
+exhaustive smoke sweep on each OS and uploads its fingerprint; the
+`verify-parity` job then asserts all fingerprints are byte-for-byte
+identical to the Linux reference (summary table in the run view).
+Locally verified: debug, `--release`, and `-C target-cpu=native`
+release builds produce identical bytes.
+
 ## Verification status
 
 - Golden vectors vs mpmath at 80 digits: **0 mismatches**

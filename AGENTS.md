@@ -24,6 +24,7 @@ cargo run --release -p bem-cli -- exhaustive --fn exp --threads 32            # 
 cargo run --release -p bem-cli -- exhaustive --fn sin --stride 257            # sin full sweep ~70min: stride it in CI
 cargo run --release -p bem-cli -- exhaustive tanh_f32 32                      # legacy positional form still works
 cargo run --release -p bem-bench [-- --filter gemm --format csv]  # overhead vs std baselines; ~30s, debug builds warn
+cargo run --release -p bem-cli -- fingerprint --out fp.txt        # canonical SHA-256 manifest; must be byte-identical across OS/profiles (CI verify-parity)
 ```
 
 On Windows PowerShell set `$env:PYTHONPATH="python"` instead. The Python suites need the release cdylib built first (`cargo build --release -p bem-ffi`), or set `BEM_LIB`.

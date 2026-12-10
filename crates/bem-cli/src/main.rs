@@ -10,6 +10,10 @@
 //! ```
 
 mod eval;
+mod fingerprint;
+mod fingerprint_chain;
+mod fingerprint_elem;
+mod sha256;
 mod sweep;
 mod sweep_fns;
 
@@ -21,6 +25,7 @@ const USAGE: &str = "usage:\n  \
      bem ulp-diff <a.txt> <b.txt>\n  \
      bem audit <file.py>\n  \
      bem exhaustive [--fn tanh|exp|sin|erf|all] [--threads n] [--stride s] [--sample-limit k]\n  \
+     bem fingerprint [--out <path>]\n  \
      bem version";
 
 fn cmd_generate(args: &[String]) -> ExitCode {
@@ -316,6 +321,7 @@ fn main() -> ExitCode {
         Some("ulp-diff") => cmd_ulp_diff(&rest),
         Some("audit") => cmd_audit(&rest),
         Some("exhaustive") => cmd_exhaustive(&rest),
+        Some("fingerprint") => fingerprint::cmd_fingerprint(&rest),
         Some("version") => {
             println!(
                 "bem {} (bem-core + bem-elem + bem-audit {}), abi=1",
