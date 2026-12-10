@@ -24,8 +24,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DIST_NAME = "bem_py"
-PROJECT_NAME = "bem-py"
+DIST_NAME = "bitexact_math"
+PROJECT_NAME = "BitExact-Math"
 
 
 def lib_name() -> str:

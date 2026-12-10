@@ -17,6 +17,10 @@ on:
         description: "Dry run: validate and build only, publish nothing"
         type: boolean
         default: true
+      publish_pypi_only:
+        description: "Recovery: publish wheels to PyPI only (no crates.io / GitHub Release)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -140,13 +144,16 @@ jobs:
   publish-pypi:
     name: Publish wheels to PyPI
     needs: [validate-release, build-wheels]
-    if: startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
+    # Tag pushes publish normally; `publish_pypi_only` is the recovery
+    # path for re-uploading wheels (e.g. after fixing the PyPI pending
+    # publisher) without re-publishing crates.io crates / the release.
+    if: (startsWith(github.ref, 'refs/tags/v') || inputs.publish_pypi_only == true) && inputs.dry_run != true
     runs-on: ubuntu-latest
     permissions:
       id-token: write # PyPI Trusted Publishing (OIDC, no token secret)
     environment:
       name: pypi
-      url: https://pypi.org/p/bem-py
+      url: https://pypi.org/p/bitexact-math
     steps:
       - uses: actions/download-artifact@v4
         with:

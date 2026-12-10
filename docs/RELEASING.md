@@ -46,7 +46,7 @@ it assumes.
 6. Configure secrets/integrations **once**:
    - GitHub repo secret `CARGO_REGISTRY_TOKEN` (crates.io API token
      with publish scope).
-   - PyPI Trusted Publisher for project `bem-py`: owner/repo must
+   - PyPI Trusted Publisher for project `bitexact-math`: owner/repo must
      match, workflow filename `release.yml`, environment `pypi`
      (the `publish-pypi` job already requests `id-token: write` and
      uses environment `pypi`; no PyPI token secret is stored).
