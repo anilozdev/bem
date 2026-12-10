@@ -6,13 +6,49 @@ build-backend = "setuptools.build_meta"
 name = "bitexact-math"
 version = "0.1.0"
 description = "Python bridge for the BitExact-Math deterministic floating-point kernel"
+# NOTE: the root README is the long description. setuptools refuses a
+# readme outside this directory (`_assert_local`), and the release
+# wheels are built by scripts/build_wheel.py (which embeds ../README.md
+# into the wheel METADATA), so `readme` is intentionally not set here.
 requires-python = ">=3.9"
 license = { text = "MIT" }
-keywords = ["deterministic", "floating-point", "ieee-754", "numerical", "reproducible"]
+keywords = [
+    "deterministic",
+    "floating-point",
+    "ieee-754",
+    "bit-exact",
+    "reproducible",
+    "numerical",
+    "numpy",
+    "pytorch",
+    "transcendental",
+    "double-double",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 
 [project.urls]
 Homepage = "https://github.com/anilozdev/bem"
 Repository = "https://github.com/anilozdev/bem"
+Changelog = "https://github.com/anilozdev/bem/blob/main/CHANGELOG.md"
+Issues = "https://github.com/anilozdev/bem/issues"
+Source = "https://github.com/anilozdev/bem"
 
 [project.optional-dependencies]
 numpy = ["numpy"]
