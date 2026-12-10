@@ -9,7 +9,7 @@
 //! subsequent dot product performs **zero heap allocations** while
 //! producing bit-identical results.
 
-use crate::reduce::{leaf_partial, Red, LEAF_BLOCK};
+use crate::reduce::{Red, LEAF_BLOCK};
 use crate::ReductionMode;
 
 /// Reusable workspace for fixed-tree reduction partials.
@@ -77,6 +77,68 @@ impl<T: Red> ReductionScratch<T> {
     }
 }
 
+/// One 64-element leaf over contiguous slices, unrolled by groups of
+/// four. Lane `j` receives exactly elements `j, j+4, j+8, ...` — the
+/// same per-lane operation sequence as the indexed `leaf_partial` —
+/// and lanes combine as `(l0 + l1) + (l2 + l3)`, so results are
+/// bit-identical while the compiler sees fixed-width groups instead
+/// of a closure with dynamic lane indexing.
+fn leaf_slices<T: Red>(a: &[T], b: &[T], mode: ReductionMode) -> T {
+    let mut lanes = [T::zero(); 4];
+    let (a_full, a_rem) = a.as_chunks::<4>();
+    let (b_full, b_rem) = b.as_chunks::<4>();
+    for (ac, bc) in a_full.iter().zip(b_full.iter()) {
+        let mut ai = ac.iter();
+        let mut bi = bc.iter();
+        let a0 = ai.next().copied().unwrap_or_else(T::zero);
+        let a1 = ai.next().copied().unwrap_or_else(T::zero);
+        let a2 = ai.next().copied().unwrap_or_else(T::zero);
+        let a3 = ai.next().copied().unwrap_or_else(T::zero);
+        let b0 = bi.next().copied().unwrap_or_else(T::zero);
+        let b1 = bi.next().copied().unwrap_or_else(T::zero);
+        let b2 = bi.next().copied().unwrap_or_else(T::zero);
+        let b3 = bi.next().copied().unwrap_or_else(T::zero);
+        let [l0, l1, l2, l3] = &mut lanes;
+        *l0 = a0.mac(b0, *l0, mode);
+        *l1 = a1.mac(b1, *l1, mode);
+        *l2 = a2.mac(b2, *l2, mode);
+        *l3 = a3.mac(b3, *l3, mode);
+    }
+    for (idx, (av, bv)) in a_rem.iter().zip(b_rem.iter()).enumerate() {
+        if let Some(slot) = lanes.get_mut(idx) {
+            *slot = (*av).mac(*bv, *slot, mode);
+        }
+    }
+    let lane = |i: usize| lanes.get(i).copied().unwrap_or_else(T::zero);
+    lane(0).add(lane(1)).add(lane(2).add(lane(3)))
+}
+
+/// Sum (MAC against one) version of `leaf_slices`; per-lane sequences
+/// match the indexed formulation with pairs `(value, 1)`.
+fn leaf_slices_sum<T: Red>(a: &[T], mode: ReductionMode) -> T {
+    let mut lanes = [T::zero(); 4];
+    let (full, rem) = a.as_chunks::<4>();
+    for ac in full.iter() {
+        let mut ai = ac.iter();
+        let a0 = ai.next().copied().unwrap_or_else(T::zero);
+        let a1 = ai.next().copied().unwrap_or_else(T::zero);
+        let a2 = ai.next().copied().unwrap_or_else(T::zero);
+        let a3 = ai.next().copied().unwrap_or_else(T::zero);
+        let [l0, l1, l2, l3] = &mut lanes;
+        *l0 = a0.mac(T::one(), *l0, mode);
+        *l1 = a1.mac(T::one(), *l1, mode);
+        *l2 = a2.mac(T::one(), *l2, mode);
+        *l3 = a3.mac(T::one(), *l3, mode);
+    }
+    for (idx, av) in rem.iter().enumerate() {
+        if let Some(slot) = lanes.get_mut(idx) {
+            *slot = (*av).mac(T::one(), *slot, mode);
+        }
+    }
+    let lane = |i: usize| lanes.get(i).copied().unwrap_or_else(T::zero);
+    lane(0).add(lane(1)).add(lane(2).add(lane(3)))
+}
+
 /// Dot product of two equal-length slices via the fixed-tree reduction,
 /// reusing `scratch` for leaf partials (zero allocation after warmup).
 ///
@@ -91,16 +153,20 @@ pub(crate) fn dot_with_scratch<T: Red>(
     assert_eq!(a.len(), b.len(), "dot_with_scratch length mismatch");
     scratch.clear();
     for (a_leaf, b_leaf) in a.chunks(LEAF_BLOCK).zip(b.chunks(LEAF_BLOCK)) {
-        scratch.push(leaf_partial(
-            a_leaf.len(),
-            |i| {
-                (
-                    a_leaf.get(i).copied().unwrap_or_else(T::zero),
-                    b_leaf.get(i).copied().unwrap_or_else(T::zero),
-                )
-            },
-            mode,
-        ));
+        scratch.push(leaf_slices(a_leaf, b_leaf, mode));
+    }
+    scratch.combine_in_place()
+}
+
+/// Sum of a slice via the fixed-tree reduction, reusing `scratch`.
+pub(crate) fn sum_with_scratch<T: Red>(
+    a: &[T],
+    mode: ReductionMode,
+    scratch: &mut ReductionScratch<T>,
+) -> T {
+    scratch.clear();
+    for leaf in a.chunks(LEAF_BLOCK) {
+        scratch.push(leaf_slices_sum(leaf, mode));
     }
     scratch.combine_in_place()
 }
@@ -148,6 +214,27 @@ mod tests {
             .to_bits(),
             dot_product_f64(&a, &b, ReductionMode::StrictSep).to_bits()
         );
+    }
+
+    #[test]
+    fn scratch_sum_matches_indexed_reference() {
+        // Independent oracle: the original indexed formulation.
+        let mut scratch = ReductionScratch::<f32>::new();
+        for n in [0usize, 1, 3, 4, 63, 64, 65, 129, 1000] {
+            let a = gen_f32(n, 1234 + n as u64);
+            for mode in [ReductionMode::StrictSep, ReductionMode::StrictFma] {
+                let want = crate::reduce::reduce_indexed(
+                    n,
+                    |i| (a.get(i).copied().unwrap_or(0.0), 1.0f32),
+                    mode,
+                );
+                assert_eq!(
+                    sum_with_scratch(&a, mode, &mut scratch).to_bits(),
+                    want.to_bits(),
+                    "n={n} mode={mode:?}"
+                );
+            }
+        }
     }
 
     #[test]

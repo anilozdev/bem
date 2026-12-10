@@ -15,6 +15,7 @@ pub const LEAF_BLOCK: usize = 64;
 
 pub(crate) trait Red: Copy + Send + Sync {
     fn zero() -> Self;
+    fn one() -> Self;
     fn mac(self, other: Self, acc: Self, mode: ReductionMode) -> Self;
     fn add(self, other: Self) -> Self;
 }
@@ -22,6 +23,9 @@ pub(crate) trait Red: Copy + Send + Sync {
 impl Red for f32 {
     fn zero() -> Self {
         0.0
+    }
+    fn one() -> Self {
+        1.0
     }
     fn mac(self, other: Self, acc: Self, mode: ReductionMode) -> Self {
         match mode {
@@ -37,6 +41,9 @@ impl Red for f32 {
 impl Red for f64 {
     fn zero() -> Self {
         0.0
+    }
+    fn one() -> Self {
+        1.0
     }
     fn mac(self, other: Self, acc: Self, mode: ReductionMode) -> Self {
         match mode {
@@ -151,14 +158,23 @@ fn reduce_indexed_parallel<T: Red>(
     combine_tree(partials)
 }
 
-/// Sum `values` in fixed-topology order under `mode`.
+/// Sum `values` in fixed-topology order under `mode` (scratch-backed
+/// slice reduction; bit-identical to the indexed formulation).
 pub fn sum_f32(values: &[f32], mode: ReductionMode) -> f32 {
-    reduce_indexed(values.len(), |i| (values[i], 1.0), mode)
+    crate::scratch::sum_with_scratch(
+        values,
+        mode,
+        &mut crate::scratch::ReductionScratch::<f32>::new(),
+    )
 }
 
 /// Sum `values` in fixed-topology order under `mode`.
 pub fn sum_f64(values: &[f64], mode: ReductionMode) -> f64 {
-    reduce_indexed(values.len(), |i| (values[i], 1.0), mode)
+    crate::scratch::sum_with_scratch(
+        values,
+        mode,
+        &mut crate::scratch::ReductionScratch::<f64>::new(),
+    )
 }
 
 /// Deterministic dot product of equal-length slices.
@@ -167,7 +183,12 @@ pub fn sum_f64(values: &[f64], mode: ReductionMode) -> f64 {
 /// Panics if `a` and `b` have different lengths.
 pub fn dot_product_f32(a: &[f32], b: &[f32], mode: ReductionMode) -> f32 {
     assert_eq!(a.len(), b.len(), "dot_product_f32 length mismatch");
-    reduce_indexed(a.len(), |i| (a[i], b[i]), mode)
+    crate::scratch::dot_with_scratch(
+        a,
+        b,
+        mode,
+        &mut crate::scratch::ReductionScratch::<f32>::new(),
+    )
 }
 
 /// Deterministic dot product of equal-length slices.
@@ -176,7 +197,12 @@ pub fn dot_product_f32(a: &[f32], b: &[f32], mode: ReductionMode) -> f32 {
 /// Panics if `a` and `b` have different lengths.
 pub fn dot_product_f64(a: &[f64], b: &[f64], mode: ReductionMode) -> f64 {
     assert_eq!(a.len(), b.len(), "dot_product_f64 length mismatch");
-    reduce_indexed(a.len(), |i| (a[i], b[i]), mode)
+    crate::scratch::dot_with_scratch(
+        a,
+        b,
+        mode,
+        &mut crate::scratch::ReductionScratch::<f64>::new(),
+    )
 }
 
 /// Dot product computed with up to `threads` workers over fixed leaf

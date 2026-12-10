@@ -106,6 +106,8 @@ fn cos_series(r: DD) -> DD {
 
 /// Shared kernel: `(sin, cos)` of the original non-negative argument
 /// from its reduction `(r, q)`, where `x = q·(π/2) + r`.
+/// Test-only since `sin_dd`/`cos_dd` evaluate just the needed series.
+#[cfg(test)]
 pub(crate) fn trig_pair_from_reduction(r: DD, q: u64) -> (DD, DD) {
     let s = sin_series(r);
     let c = cos_series(r);
@@ -118,14 +120,20 @@ pub(crate) fn trig_pair_from_reduction(r: DD, q: u64) -> (DD, DD) {
 }
 
 /// `sin(x)` in double-double for finite f64 `x` (fast reduction path).
+/// Evaluates only the series the quadrant actually needs.
 pub(crate) fn sin_dd(x: f64) -> DD {
     let sign = x.is_sign_negative();
     let (r, q) = reduce_pi2(x.abs());
-    let (s, _) = trig_pair_from_reduction(r, q);
+    let v = match q {
+        0 => sin_series(r),
+        1 => cos_series(r),
+        2 => sin_series(r).neg(),
+        _ => cos_series(r).neg(),
+    };
     if sign {
-        s.neg()
+        v.neg()
     } else {
-        s
+        v
     }
 }
 
@@ -144,9 +152,15 @@ pub(crate) fn sin_dd_payne_hanek(x: f64) -> DD {
 }
 
 /// `cos(x)` in double-double for finite f64 `x` (fast reduction path).
+/// Evaluates only the series the quadrant actually needs.
 pub(crate) fn cos_dd(x: f64) -> DD {
     let (r, q) = reduce_pi2(x.abs());
-    trig_pair_from_reduction(r, q).1
+    match q {
+        0 => cos_series(r),
+        1 => sin_series(r).neg(),
+        2 => cos_series(r).neg(),
+        _ => sin_series(r),
+    }
 }
 
 /// `cos(x)` forced through Payne–Hanek reduction (see `sin_dd_payne_hanek`).

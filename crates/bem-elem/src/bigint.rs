@@ -223,23 +223,29 @@ impl BigUint {
         }
     }
 
-    fn shl1_or(&self, bit: bool) -> BigUint {
-        let mut limbs = Vec::with_capacity(self.limbs.len() + 1);
-        let mut carry = if bit { 1u64 } else { 0u64 };
-        for &l in &self.limbs {
-            limbs.push((l << 1) | carry);
-            carry = l >> 63;
+    /// In-place `self -= o` (requires `self >= o`); same limb arithmetic
+    /// as `sub` but without allocating a fresh vector.
+    fn sub_assign(&mut self, o: &BigUint) {
+        let mut borrow: i128 = 0;
+        for (idx, limb) in self.limbs.iter_mut().enumerate() {
+            let sub = o.limbs.get(idx).copied().unwrap_or(0) as i128;
+            let mut diff = *limb as i128 - sub - borrow;
+            if diff < 0 {
+                diff += 1i128 << 64;
+                borrow = 1;
+            } else {
+                borrow = 0;
+            }
+            *limb = diff as u64;
         }
-        if carry != 0 {
-            limbs.push(carry);
-        }
-        let mut r = BigUint { limbs };
-        r.trim();
-        r
+        self.trim();
     }
 
     /// Bitwise long division. Sizes here are at most a few thousand bits,
-    /// so this simple algorithm is comfortably fast enough.
+    /// so this simple algorithm is comfortably fast enough. The running
+    /// remainder is shifted and reduced **in place** (same limb-level
+    /// operations, same quotient/remainder bits — just no per-bit heap
+    /// allocation, which dominated Payne–Hanek reduction cost).
     pub fn divmod(&self, d: &BigUint) -> (BigUint, BigUint) {
         assert!(!d.is_zero(), "division by zero");
         if self.cmp_mag(d) == Ordering::Less {
@@ -249,9 +255,18 @@ impl BigUint {
         let mut r = BigUint::zero();
         // Process every dividend bit from the top down.
         for i in (0..self.bit_len()).rev() {
-            r = r.shl1_or(self.get_bit(i));
+            // r = (r << 1) | bit_i(self), in place.
+            let mut carry: u64 = if self.get_bit(i) { 1 } else { 0 };
+            for limb in r.limbs.iter_mut() {
+                let next_carry = *limb >> 63;
+                *limb = (*limb << 1) | carry;
+                carry = next_carry;
+            }
+            if carry != 0 {
+                r.limbs.push(carry);
+            }
             if r.cmp_mag(d) != Ordering::Less {
-                r = r.sub(d);
+                r.sub_assign(d);
                 q.set_bit(i);
             }
         }
