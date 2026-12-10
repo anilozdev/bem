@@ -61,14 +61,15 @@ pub(crate) fn cos_deriv_coeffs() -> &'static [DD] {
 /// `P(z)` at `z.hi` plus the derivative correction for `z.lo`, where
 /// `z = -r²` in DD. Accurate to a few DD ulps (fingerprint-verified).
 pub(crate) fn trig_deg(ar: f64) -> usize {
-    // First omitted term (sin and cos) is < ~1e-34 at each tier
-    // bound (z = ar² ≤ 0.0625 / 0.25 / 0.617; mpmath-prototyped).
+    // First omitted term (sin and cos) is < ~1e-34 at the two
+    // lower tier bounds and < ~4e-33 (cos) at the top
+    // (z = ar² ≤ 0.0625 / 0.25 / 0.617; mpmath-prototyped).
     if ar <= 0.25 {
         10
     } else if ar <= 0.5 {
         12
     } else {
-        14
+        13
     }
 }
 
