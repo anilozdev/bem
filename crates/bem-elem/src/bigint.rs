@@ -135,8 +135,8 @@ impl BigUint {
         assert!(self.cmp_mag(o) != Ordering::Less, "BigUint::sub underflow");
         let mut limbs = Vec::with_capacity(self.limbs.len());
         let mut borrow: i128 = 0;
-        for i in 0..self.limbs.len() {
-            let a = self.limbs[i] as i128;
+        for (i, &limb) in self.limbs.iter().enumerate() {
+            let a = limb as i128;
             let b = o.limbs.get(i).copied().unwrap_or(0) as i128;
             let mut d = a - b - borrow;
             if d < 0 {
