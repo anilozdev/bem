@@ -321,18 +321,18 @@ def _exp_series(r):
     return total
 
 
-_TURNS16 = None
+_TURNS64 = None
 
 
-def _sixteenth_turns():
-    global _TURNS16
-    if _TURNS16 is None:
-        c1 = _exp_series(ln2_dd().mul_f64(0.0625))
+def _sixtyfourth_turns():
+    global _TURNS64
+    if _TURNS64 is None:
+        c1 = _exp_series(ln2_dd().mul_f64(0.015625))
         table = [DD.from_f64(1.0)]
-        for _ in range(15):
+        for _ in range(63):
             table.append(table[-1].mul(c1))
-        _TURNS16 = table
-    return _TURNS16
+        _TURNS64 = table
+    return _TURNS64
 
 
 def exp_dd(x):
@@ -343,13 +343,13 @@ def exp_dd(x):
     if x.hi < -750.0:
         return DD(0.0, 0.0)
     inv = _inv_ln2_dd()
-    # Reduction modulo ln2/16, mirroring exp.rs: k16 = round(x*16/ln2),
-    # r = x - k16*(ln2/16), quarter-turn restored from the table.
-    k16 = int(round(x.hi * inv.hi * 16.0))
+    # Reduction modulo ln2/64, mirroring exp.rs: k64 = round(x*64/ln2),
+    # r = x - k64*(ln2/64), sixty-fourth-turn restored from the table.
+    k64 = int(round(x.hi * inv.hi * 64.0))
     # Python round() is banker's; exact .5 cases do not occur for the
     # irrational multiplier in practice, and r stays tiny either way.
-    r = x.sub(ln2_dd().mul_f64(0.0625).mul_f64(float(k16)))
-    return _exp_series(r).mul(_sixteenth_turns()[k16 % 16]).scale_pow2(k16 // 16)
+    r = x.sub(ln2_dd().mul_f64(0.015625).mul_f64(float(k64)))
+    return _exp_series(r).mul(_sixtyfourth_turns()[k64 % 64]).scale_pow2(k64 // 64)
 
 
 def expm1_dd(x):

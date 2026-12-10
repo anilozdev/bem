@@ -19,15 +19,21 @@ pub(crate) fn factorial_reciprocals() -> &'static [DD] {
     })
 }
 
-/// Sixteenth-turn factors `exp(j·ln2/16)`, j = 0..15, computed
+/// `ln2/64` in DD, cached (exact scaling of `ln2_dd`).
+fn ln2_64_dd() -> DD {
+    static V: OnceLock<DD> = OnceLock::new();
+    *V.get_or_init(|| ln2_dd().mul_f64(0.015625))
+}
+
+/// Sixty-fourth-turn factors `exp(j·ln2/64)`, j = 0..63, computed
 /// once from the series itself (repeated DD multiplication by
 /// the `j = 1` factor, which the series evaluates directly).
-fn sixteenth_turns() -> &'static [DD; 16] {
-    static TABLE: OnceLock<[DD; 16]> = OnceLock::new();
+fn sixtyfourth_turns() -> &'static [DD; 64] {
+    static TABLE: OnceLock<[DD; 64]> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let c1 = exp_series(ln2_dd().mul_f64(0.0625));
-        let mut table = [DD::ONE; 16];
-        for j in 1..16 {
+        let c1 = exp_series(ln2_64_dd());
+        let mut table = [DD::ONE; 64];
+        for j in 1..64 {
             let prev = table.get(j - 1).copied().unwrap_or(DD::ONE);
             if let Some(slot) = table.get_mut(j) {
                 *slot = prev.mul(c1);
@@ -37,20 +43,22 @@ fn sixteenth_turns() -> &'static [DD; 16] {
     })
 }
 
-/// `exp(r)` for the reduced interval `|r| <= ln2/32 ≈ 0.022` via
+/// `exp(r)` for the reduced interval `|r| <= ln2/128 ≈ 0.0054` via
 /// compensated Horner evaluation at `r.hi` (first omitted term
 /// < ~1e-34 at the tier bounds), corrected for the `r.lo` part
 /// by the exact factor `exp(r.lo) ~ 1 + r.lo` applied as a DD
 /// multiply-add. Total error is a few DD ulps.
 pub(crate) fn exp_series(r: DD) -> DD {
     // Serial compensated Horner on all targets: measured faster than
-    // the Estrin-compensated form (independent chains hide latency
-    // poorly at these operation counts; throughput is flop-bound).
+    // split/Estrin forms (independent chains hide latency poorly at
+    // these operation counts; throughput is flop-bound).
     let coeffs = factorial_reciprocals();
     // Adaptive degree: smallest tier whose first omitted term is
     // < ~1e-34 (absolute) at the tier bound — far below DD epsilon.
     let ar = r.hi.abs();
-    let deg = if ar <= 0.0217 {
+    let deg = if ar <= 0.00541 {
+        11
+    } else if ar <= 0.0217 {
         13
     } else if ar <= 0.0434 {
         15
@@ -82,15 +90,15 @@ pub(crate) fn exp_dd(x: DD) -> DD {
     }
     // Ties-to-even integer rounding via bit-exact float addition
     // (shared with the Cody–Waite path; no host libm round).
-    // Reduction modulo ln2/16 (finer grid => shorter series);
-    // the sixteenth-turn remainder is restored from the table.
-    let k16 = crate::cody_waite::round_nearest_i64(x.hi * inv_ln2_dd().hi * 16.0) as i32;
-    let r = x.sub(ln2_dd().mul_f64(0.0625).mul_f64(k16 as f64));
-    let turn = sixteenth_turns()
-        .get(k16.rem_euclid(16) as usize)
+    // Reduction modulo ln2/64 (finer grid => shorter series);
+    // the sixty-fourth-turn remainder is restored from the table.
+    let k64 = crate::cody_waite::round_nearest_i64(x.hi * inv_ln2_dd().hi * 64.0) as i32;
+    let r = x.sub(ln2_64_dd().mul_f64(k64 as f64));
+    let turn = sixtyfourth_turns()
+        .get(k64.rem_euclid(64) as usize)
         .copied()
         .unwrap_or(DD::ONE);
-    exp_series(r).mul(turn).scale_pow2(k16.div_euclid(16))
+    exp_series(r).mul(turn).scale_pow2(k64.div_euclid(64))
 }
 
 /// `expm1(x)` in double-double. Uses the direct series near zero so
