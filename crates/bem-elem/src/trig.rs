@@ -91,19 +91,11 @@ pub(crate) fn reduce_pi2_payne_hanek_slow(x: f64) -> (DD, u64) {
 }
 
 fn sin_series(r: DD) -> DD {
-    if cfg!(target_feature = "fma") {
-        crate::trig_series::sin_series_estrin(r)
-    } else {
-        crate::trig_series::sin_series_compensated(r)
-    }
+    crate::trig_series::sin_series_compensated(r)
 }
 
 fn cos_series(r: DD) -> DD {
-    if cfg!(target_feature = "fma") {
-        crate::trig_series::cos_series_estrin(r)
-    } else {
-        crate::trig_series::cos_series_compensated(r)
-    }
+    crate::trig_series::cos_series_compensated(r)
 }
 
 /// Shared kernel: `(sin, cos)` of the original non-negative argument
