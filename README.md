@@ -15,7 +15,9 @@ compilers, optimisation levels, and CPU architectures.
 The original design document is [`start-plan.md`](start-plan.md); the
 as-built architecture is in [`ARCHITECTURE.md`](ARCHITECTURE.md), and
 repo-specific gotchas for agents are in [`AGENTS.md`](AGENTS.md).
-Release history: [`CHANGELOG.md`](CHANGELOG.md); v0.1.0 notes:
+Release history: [`CHANGELOG.md`](CHANGELOG.md). Current notes
+(v0.2.0): [`docs/RELEASE_NOTES_v0.2.0.md`](docs/RELEASE_NOTES_v0.2.0.md).
+v0.1.0 notes:
 [`docs/RELEASE_NOTES_v0.1.0.md`](docs/RELEASE_NOTES_v0.1.0.md).
 
 ## Why

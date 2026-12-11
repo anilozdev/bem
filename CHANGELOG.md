@@ -4,9 +4,11 @@ All notable changes to BitExact-Math (BEM) will be documented in this file.
 
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.1.0"`).
+The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.2.0"`).
 
 ## [Unreleased]
+
+## [0.2.0] - 2026-12-11
 
 ### Added
 
@@ -42,13 +44,18 @@ The workspace version is declared in `Cargo.toml` (`workspace.package.version = 
   `cargo install bem-cli`); `CONTRIBUTING.md`, Contributor Covenant
   `CODE_OF_CONDUCT.md`, `SECURITY.md`, GitHub issue templates, and a
   pull request template. No output bits change.
-- Package metadata for the next release (versions are unchanged, so
-  this ships with the next publish): PyPI `keywords`, `classifiers`,
-  and project URLs (Changelog, Issues, Source) are written into the
-  wheel `METADATA` by `scripts/build_wheel.py`, including the README as
-  the markdown long description. Publishable crates inherit `keywords`
-  and `categories` and declare `readme` plus a docs.rs `documentation`
-  URL.
+- Package metadata: PyPI `keywords`, `classifiers`, and project URLs
+  (Changelog, Issues, Source) are written into the wheel `METADATA` by
+  `scripts/build_wheel.py`, including the README as the markdown long
+  description. Publishable crates inherit `keywords` and `categories`
+  and declare `readme` plus a docs.rs `documentation` URL.
+
+### Changed
+
+- Workspace version is `0.2.0` in the root `Cargo.toml` and
+  `python/pyproject.toml`. Path dependencies between publishable
+  crates (`bem-elem`'s dev-dependency on `bem-core`, `bem-ffi`, and
+  `bem-cli`) and the unpublished `bem-bench` package match `0.2.0`.
 
 ## [0.1.0] - 2026-12-10
 
