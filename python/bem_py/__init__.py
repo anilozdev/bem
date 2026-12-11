@@ -60,6 +60,12 @@ __all__ = [
     "silu_f64",
     "gelu_f32",
     "gelu_f64",
+    "logsumexp_f32",
+    "logsumexp_f64",
+    "softmax_f32",
+    "softmax_f64",
+    "log_softmax_f32",
+    "log_softmax_f64",
     "sqrt_f32",
     "sqrt_f64",
     "pow_f32",
@@ -151,6 +157,17 @@ def _declare_signatures(lib):
     _erf_buf = getattr(lib, "bem_erf_f64_buf")
     _erf_buf.restype = None
     _erf_buf.argtypes = [ctypes.POINTER(f64), usz]
+    i32 = ctypes.c_int32
+    for name in ("logsumexp",):
+        for typ, suffix in ((f32, "f32"), (f64, "f64")):
+            fn = getattr(lib, f"bem_{name}_{suffix}")
+            fn.restype = typ
+            fn.argtypes = [ctypes.POINTER(typ), usz]
+    for name in ("softmax", "log_softmax"):
+        for typ, suffix in ((f32, "f32"), (f64, "f64")):
+            fn = getattr(lib, f"bem_{name}_{suffix}")
+            fn.restype = i32
+            fn.argtypes = [ctypes.POINTER(typ), ctypes.POINTER(typ), usz]
     for name in ("exp", "tanh", "sin", "cos", "ln"):
         for typ, suffix in ((f32, "f32"), (f64, "f64")):
             fn = getattr(lib, f"bem_{name}_{suffix}_buf")
@@ -410,6 +427,108 @@ def gelu_f32(x):
 
 def gelu_f64(x):
     return _scalar("bem_gelu_f64", x)
+
+
+def _buffer_kind(x):
+    if hasattr(x, "detach") and hasattr(x, "cpu"):
+        return "torch"
+    if hasattr(x, "ctypes") and hasattr(x, "dtype"):
+        return "numpy"
+    return "py"
+
+
+def _out_pointer(out, n, f64):
+    """Pointer to a caller-owned contiguous buffer. Refuses a copy."""
+    ptr_ty = ctypes.POINTER(ctypes.c_double if f64 else ctypes.c_float)
+    code = "d" if f64 else "f"
+    if hasattr(out, "detach") and hasattr(out, "data_ptr"):
+        try:
+            import torch
+        except Exception as exc:
+            raise TypeError("softmax out tensor requires PyTorch") from exc
+        want = torch.float64 if f64 else torch.float32
+        if out.dtype != want:
+            raise ValueError(f"out dtype must be {want}")
+        if not out.is_contiguous():
+            raise ValueError("out tensor must be contiguous")
+        if int(out.numel()) != n:
+            raise ValueError("length mismatch")
+        return ctypes.cast(out.data_ptr(), ptr_ty), out
+    if hasattr(out, "ctypes") and hasattr(out, "dtype"):
+        import numpy as np
+
+        want = np.float64 if f64 else np.float32
+        if out.dtype != want or not out.flags.c_contiguous:
+            raise ValueError(f"out must be a contiguous {want} array")
+        if int(out.size) != n:
+            raise ValueError("length mismatch")
+        return out.ctypes.data_as(ptr_ty), out
+    if isinstance(out, _array) and out.typecode == code:
+        if len(out) != n:
+            raise ValueError("length mismatch")
+        return ctypes.cast(out.buffer_info()[0], ptr_ty), out
+    raise TypeError("out must be a contiguous float buffer, NumPy array, or PyTorch tensor")
+
+
+def _alloc_out(n, f64, kind):
+    if kind in ("numpy", "torch"):
+        import numpy as np
+
+        dest = np.empty(n, dtype=np.float64 if f64 else np.float32)
+        ptr_ty = ctypes.POINTER(ctypes.c_double if f64 else ctypes.c_float)
+        return dest.ctypes.data_as(ptr_ty), dest
+    code = "d" if f64 else "f"
+    dest = _array(code, [0.0]) * n
+    ptr_ty = ctypes.POINTER(ctypes.c_double if f64 else ctypes.c_float)
+    return ctypes.cast(dest.buffer_info()[0], ptr_ty), dest
+
+
+def _slice_call(symbol, x, out, f64):
+    kind = _buffer_kind(x)
+    if f64:
+        px, n, _keep_in, _ = _as_f64_buffer(x)
+    else:
+        px, n, _keep_in, _ = _as_f32_buffer(x)
+    if out is None:
+        po, dest = _alloc_out(n, f64, kind)
+    else:
+        po, dest = _out_pointer(out, n, f64)
+    rc = getattr(_lib(), symbol)(px, po, n)
+    if rc != 0:
+        raise ValueError(f"{symbol}: invalid arguments")
+    return dest
+
+
+def logsumexp_f32(x):
+    """Log-sum-exp. Empty and all `-inf` return `-inf`. NULL is a Rust concern."""
+    p, n, _k, _ = _as_f32_buffer(x)
+    return float(_lib().bem_logsumexp_f32(p, n))
+
+
+def logsumexp_f64(x):
+    """Log-sum-exp over f64 values."""
+    p, n, _k, _ = _as_f64_buffer(x)
+    return float(_lib().bem_logsumexp_f64(p, n))
+
+
+def softmax_f32(x, out=None):
+    """Softmax into `out` (contiguous float32) or a new buffer. Zero-copy reads."""
+    return _slice_call("bem_softmax_f32", x, out, False)
+
+
+def softmax_f64(x, out=None):
+    """Softmax into `out` (contiguous float64) or a new buffer. Zero-copy reads."""
+    return _slice_call("bem_softmax_f64", x, out, True)
+
+
+def log_softmax_f32(x, out=None):
+    """Log-softmax into `out` or a new buffer. Zero-copy reads of `x`."""
+    return _slice_call("bem_log_softmax_f32", x, out, False)
+
+
+def log_softmax_f64(x, out=None):
+    """Log-softmax into `out` or a new buffer. Zero-copy reads of `x`."""
+    return _slice_call("bem_log_softmax_f64", x, out, True)
 
 
 def sqrt_f32(x):

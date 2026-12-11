@@ -210,6 +210,90 @@ scalar_f64!(softplus_f64, bem_softplus_f64);
 scalar_f64!(silu_f64, bem_silu_f64);
 scalar_f64!(gelu_f64, bem_gelu_f64);
 
+/// `logsumexp` over `n` f64 values. NULL with `n > 0` returns NaN.
+/// `n == 0` returns `-inf` and does not dereference `x`.
+///
+/// # Safety
+/// See crate-level pointer contract.
+#[no_mangle]
+pub unsafe extern "C" fn bem_logsumexp_f64(x: *const f64, n: usize) -> f64 {
+    match unsafe { slice_f64(x, n) } {
+        Some(s) => bem_elem::logsumexp_f64(s),
+        None => f64::NAN,
+    }
+}
+
+/// `logsumexp` over `n` f32 values. NULL with `n > 0` returns NaN.
+/// `n == 0` returns `-inf` and does not dereference `x`.
+///
+/// # Safety
+/// See crate-level pointer contract.
+#[no_mangle]
+pub unsafe extern "C" fn bem_logsumexp_f32(x: *const f32, n: usize) -> f32 {
+    match unsafe { slice_f32(x, n) } {
+        Some(s) => bem_elem::logsumexp_f32(s),
+        None => f32::NAN,
+    }
+}
+
+/// Softmax into `out`. Returns 0 on success and 1 on invalid arguments
+/// (NULL with `n > 0`), leaving `out` untouched. `n == 0` succeeds
+/// without dereferencing either pointer. `out` may alias `x`.
+///
+/// # Safety
+/// See crate-level pointer contract.
+#[no_mangle]
+pub unsafe extern "C" fn bem_softmax_f64(x: *const f64, out: *mut f64, n: usize) -> i32 {
+    let (Some(xs), Some(ys)) = (unsafe { slice_f64(x, n) }, unsafe { slice_mut_f64(out, n) })
+    else {
+        return 1;
+    };
+    bem_elem::softmax_f64(xs, ys);
+    0
+}
+
+/// f32 [`bem_softmax_f64`].
+///
+/// # Safety
+/// See crate-level pointer contract.
+#[no_mangle]
+pub unsafe extern "C" fn bem_softmax_f32(x: *const f32, out: *mut f32, n: usize) -> i32 {
+    let (Some(xs), Some(ys)) = (unsafe { slice_f32(x, n) }, unsafe { slice_mut_f32(out, n) })
+    else {
+        return 1;
+    };
+    bem_elem::softmax_f32(xs, ys);
+    0
+}
+
+/// Log-softmax into `out`. Same status convention as [`bem_softmax_f64`].
+///
+/// # Safety
+/// See crate-level pointer contract.
+#[no_mangle]
+pub unsafe extern "C" fn bem_log_softmax_f64(x: *const f64, out: *mut f64, n: usize) -> i32 {
+    let (Some(xs), Some(ys)) = (unsafe { slice_f64(x, n) }, unsafe { slice_mut_f64(out, n) })
+    else {
+        return 1;
+    };
+    bem_elem::log_softmax_f64(xs, ys);
+    0
+}
+
+/// f32 [`bem_log_softmax_f64`].
+///
+/// # Safety
+/// See crate-level pointer contract.
+#[no_mangle]
+pub unsafe extern "C" fn bem_log_softmax_f32(x: *const f32, out: *mut f32, n: usize) -> i32 {
+    let (Some(xs), Some(ys)) = (unsafe { slice_f32(x, n) }, unsafe { slice_mut_f32(out, n) })
+    else {
+        return 1;
+    };
+    bem_elem::log_softmax_f32(xs, ys);
+    0
+}
+
 #[no_mangle]
 pub extern "C" fn bem_pow_f32(x: f32, y: f32) -> f32 {
     bem_elem::pow_f32(x, y)
@@ -305,5 +389,52 @@ mod tests {
         // Null with len 0 must not crash; null with len > 0 is a no-op.
         unsafe { bem_sin_f32_buf(std::ptr::null_mut(), 0) };
         unsafe { bem_sin_f32_buf(std::ptr::null_mut(), 3) };
+    }
+
+    #[test]
+    fn softmax_ffi_null_empty_and_alias() {
+        assert!(unsafe { bem_logsumexp_f64(std::ptr::null(), 4) }.is_nan());
+        assert!(unsafe { bem_logsumexp_f32(std::ptr::null(), 2) }.is_nan());
+        assert_eq!(
+            unsafe { bem_logsumexp_f64(std::ptr::null(), 0) }.to_bits(),
+            f64::NEG_INFINITY.to_bits()
+        );
+        assert_eq!(
+            unsafe { bem_logsumexp_f32(std::ptr::null(), 0) }.to_bits(),
+            f32::NEG_INFINITY.to_bits()
+        );
+        assert_eq!(
+            unsafe { bem_softmax_f64(std::ptr::null(), std::ptr::null_mut(), 3) },
+            1
+        );
+        assert_eq!(
+            unsafe { bem_log_softmax_f32(std::ptr::null(), std::ptr::null_mut(), 1) },
+            1
+        );
+        assert_eq!(
+            unsafe { bem_softmax_f64(std::ptr::null(), std::ptr::null_mut(), 0) },
+            0
+        );
+
+        let mut buf = [1.0f64, 2.0, 3.0];
+        let mut expect = [0.0; 3];
+        bem_elem::softmax_f64(&buf, &mut expect);
+        let rc = unsafe { bem_softmax_f64(buf.as_ptr(), buf.as_mut_ptr(), buf.len()) };
+        assert_eq!(rc, 0);
+        for (got, want) in buf.iter().zip(expect.iter()) {
+            assert_eq!(got.to_bits(), want.to_bits());
+        }
+        let x = [0.0f32, 0.0];
+        let mut out = [0.0f32; 2];
+        assert_eq!(
+            unsafe { bem_softmax_f32(x.as_ptr(), out.as_mut_ptr(), 2) },
+            0
+        );
+        assert_eq!(out[0].to_bits(), 0.5f32.to_bits());
+        assert_eq!(out[1].to_bits(), 0.5f32.to_bits());
+        assert_eq!(
+            unsafe { bem_logsumexp_f32(x.as_ptr(), 2) }.to_bits(),
+            bem_elem::logsumexp_f32(&x).to_bits()
+        );
     }
 }

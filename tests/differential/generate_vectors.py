@@ -321,13 +321,112 @@ def _append_f64_activations(lines, rng):
                 continue
 
 
+def _mp_logsumexp(xs):
+    mvs = [mpmath.mpf(x) for x in xs]
+    m = max(mvs)
+    total = mpmath.mpf(0)
+    for v in mvs:
+        total += mpmath.exp(v - m)
+    return m + mpmath.log(total)
+
+
+def _mp_softmax(xs):
+    mvs = [mpmath.mpf(x) for x in xs]
+    m = max(mvs)
+    exps = [mpmath.exp(v - m) for v in mvs]
+    total = sum(exps)
+    return [e / total for e in exps]
+
+
+def _mp_log_softmax(xs):
+    lse = _mp_logsumexp(xs)
+    return [mpmath.mpf(x) - lse for x in xs]
+
+
+def _slice_cases():
+    """Fixed finite arrays. A private RNG, not the unary vector stream."""
+    rng = random.Random(0x50F7)
+    seq = lambda n: [0.01 * (i - n / 2.0) for i in range(n)]
+    cases = [
+        [0.0],
+        [1.0],
+        [-2.5],
+        [0.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [1.0, 2.0, 3.0],
+        [-1.0, 0.0, 1.0],
+        # Spreads stay inside ~140 nats. At 80 decimal digits,
+        # exp(x - max) for |x - max| ~ 700 underflows out of the
+        # working precision, so the oracle would not be the
+        # correctly rounded f64 value.
+        [100.0, 0.0, -40.0],
+        [88.0, 89.0, 88.5],
+        [1e-20, 2e-20, -1e-20, 0.0],
+        [math.ldexp(1.0, -1074), 1.0],
+        [40.0, 0.0, -20.0],
+        [-30.0, -28.0, 1.0],
+        [0.5, 0.5, 0.5, 0.5],
+        [0.1 * i for i in range(8)],
+        [((i % 5) - 2) * 0.3 for i in range(17)],
+        seq(63),
+        seq(64),
+        seq(65),
+        [rng.uniform(-3.0, 3.0) for _ in range(12)],
+    ]
+    return cases
+
+
+def _fmt_slice_line(name, inputs, outputs, width):
+    def hx(v):
+        if width == 8:
+            return f"{f32_bits(v):08x}"
+        return f"{f64_bits(v):016x}"
+    inn = " ".join(hx(v) for v in inputs)
+    out = " ".join(hx(float(v)) for v in outputs)
+    return f"{name} {len(inputs)} {inn} {out}"
+
+
+def gen_softmax_f64():
+    lines = [
+        "# f64 slice vectors: <fn> <n> <n input hex16> <outputs hex16>",
+        "# logsumexp has one output; softmax and log_softmax have n.",
+        "# Expected bits are mpmath at 80 digits, rounded once to f64.",
+    ]
+    for xs in _slice_cases():
+        lines.append(_fmt_slice_line("logsumexp", xs, [_mp_logsumexp(xs)], 16))
+        lines.append(_fmt_slice_line("softmax", xs, _mp_softmax(xs), 16))
+        lines.append(_fmt_slice_line("log_softmax", xs, _mp_log_softmax(xs), 16))
+    return "\n".join(lines) + "\n"
+
+
+def gen_softmax_f32():
+    lines = [
+        "# f32 slice vectors: <fn> <n> <n input hex8> <outputs hex8>",
+        "# logsumexp has one output; softmax and log_softmax have n.",
+        "# Inputs are f32. Expected bits round the 80-digit value to",
+        "# f64 and then to f32 (one cast of the f64 result).",
+    ]
+    for raw in _slice_cases():
+        xs = [struct.unpack("<f", struct.pack("<f", v))[0] for v in raw]
+        lines.append(_fmt_slice_line("logsumexp", xs, [_mp_logsumexp(xs)], 8))
+        lines.append(_fmt_slice_line("softmax", xs, _mp_softmax(xs), 8))
+        lines.append(_fmt_slice_line("log_softmax", xs, _mp_log_softmax(xs), 8))
+    return "\n".join(lines) + "\n"
+
+
 def main():
     rng = random.Random(20261210)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     (OUT_DIR / "f32_vectors.txt").write_text(gen_f32(rng))
     (OUT_DIR / "f64_vectors.txt").write_text(gen_f64(rng))
+    # Separate files: the unary vector lines stay byte-identical.
+    (OUT_DIR / "softmax_f64.txt").write_text(gen_softmax_f64())
+    (OUT_DIR / "softmax_f32.txt").write_text(gen_softmax_f32())
     print(f"wrote {OUT_DIR / 'f32_vectors.txt'}")
     print(f"wrote {OUT_DIR / 'f64_vectors.txt'}")
+    print(f"wrote {OUT_DIR / 'softmax_f64.txt'}")
+    print(f"wrote {OUT_DIR / 'softmax_f32.txt'}")
 
 
 if __name__ == "__main__":

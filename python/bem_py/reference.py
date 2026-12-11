@@ -1194,3 +1194,172 @@ def deterministic_layer(weights, inputs, bias=0.0):
 
 def to_bits_f32(x):
     return _f32_bits(_f32(float(x)))
+
+
+# ---------------------------------------------------------------- slice reductions
+#
+# logsumexp / softmax / log_softmax. The sum of shifted exponentials uses
+# the same 64-leaf, 4-lane, adjacent-pair tree as bem-core, with
+# double-double addition (not an f64 sum). f32 is one cast of the f64
+# result, except that an f32 NaN payload is preserved and a NaN this
+# kernel manufactures uses the fixed quiet payloads below.
+
+
+_QNAN_F64 = struct.unpack("<d", struct.pack("<Q", 0x7FF8000000000000))[0]
+_QNAN_F32 = struct.unpack("<f", struct.pack("<I", 0x7FC00000))[0]
+
+
+def _shifted_exp(v, m):
+    # `==` treats +0 and -0 as one maximum. exp(0) = 1.
+    if v == m:
+        return DD.from_f64(1.0)
+    if not math.isfinite(v):
+        return DD.from_f64(0.0)
+    return exp_dd(DD.from_f64(v).sub_f64(m))
+
+
+def _leaf_sum_dd(values):
+    lanes = [DD.from_f64(0.0) for _ in range(4)]
+    for i, v in enumerate(values):
+        lanes[i % 4] = lanes[i % 4].add(v)
+    return lanes[0].add(lanes[1]).add(lanes[2].add(lanes[3]))
+
+
+def _sum_dd(values):
+    if not values:
+        return DD.from_f64(0.0)
+    partials = []
+    start = 0
+    n = len(values)
+    while start < n:
+        partials.append(_leaf_sum_dd(values[start : start + LEAF_BLOCK]))
+        start += LEAF_BLOCK
+    while len(partials) > 1:
+        nxt = []
+        i = 0
+        while i + 1 < len(partials):
+            nxt.append(partials[i].add(partials[i + 1]))
+            i += 2
+        if i < len(partials):
+            nxt.append(partials[i])
+        partials = nxt
+    return partials[0]
+
+
+def _prepare_slice(xs):
+    """Return ('empty'|'nan'|'posinf'|'neginf'|'finite', payload)."""
+    if not xs:
+        return ("empty", None)
+    nan = None
+    inf_count = 0
+    m = float("-inf")
+    for v in xs:
+        if math.isnan(v):
+            if nan is None:
+                nan = v
+        elif math.isinf(v) and v > 0.0:
+            inf_count += 1
+        elif v > m:
+            m = v
+    if nan is not None:
+        return ("nan", nan)
+    if inf_count:
+        return ("posinf", inf_count)
+    if math.isinf(m):
+        return ("neginf", None)
+    exps = [_shifted_exp(v, m) for v in xs]
+    total = _sum_dd(exps)
+    # ln(1) = 0. A zero maximum plus that +0 is +0.
+    if total.hi == 1.0 and total.lo == 0.0:
+        lse = DD.from_f64(0.0) if m == 0.0 else DD.from_f64(m)
+    else:
+        lse = DD.from_f64(m).add(ln_dd(total))
+    return ("finite", (exps, total, lse))
+
+
+def _cast_f32_result(v):
+    if math.isnan(v):
+        return _QNAN_F32
+    return _f32(v)
+
+
+def logsumexp_f64(values):
+    """`m + ln(sum(exp(x_i - m)))`. Empty and all `-inf` are `-inf`."""
+    xs = [float(v) for v in values]
+    kind, payload = _prepare_slice(xs)
+    if kind == "empty" or kind == "neginf":
+        return float("-inf")
+    if kind == "nan":
+        return payload
+    if kind == "posinf":
+        return float("inf")
+    _exps, _total, lse = payload
+    return lse.to_f64()
+
+
+def logsumexp_f32(values):
+    """f32 logsumexp: one promotion, one cast. Preserves an f32 NaN payload."""
+    xs = [_f32(float(v)) for v in values]
+    for v in xs:
+        if math.isnan(v):
+            return v
+    return _cast_f32_result(logsumexp_f64(xs))
+
+
+def _softmax_f64_into(xs):
+    kind, payload = _prepare_slice(xs)
+    n = len(xs)
+    if kind == "empty":
+        return []
+    if kind == "nan":
+        return [payload] * n
+    if kind == "neginf":
+        return [_QNAN_F64] * n
+    if kind == "posinf":
+        share = 1.0 / float(payload)
+        return [share if math.isinf(v) and v > 0.0 else 0.0 for v in xs]
+    exps, total, _lse = payload
+    return [e.div(total).to_f64() for e in exps]
+
+
+def _log_softmax_f64_into(xs):
+    kind, payload = _prepare_slice(xs)
+    n = len(xs)
+    if kind == "empty":
+        return []
+    if kind == "nan":
+        return [payload] * n
+    if kind == "neginf":
+        return [_QNAN_F64] * n
+    if kind == "posinf":
+        return [float("-inf") if math.isfinite(v) else _QNAN_F64 for v in xs]
+    _exps, _total, lse = payload
+    return [DD.from_f64(v).sub(lse).to_f64() for v in xs]
+
+
+def softmax_f64(values):
+    """Stable softmax. `+inf` positions share `1/k`; all `-inf` is NaN."""
+    return _softmax_f64_into([float(v) for v in values])
+
+
+def log_softmax_f64(values):
+    """`x_i - logsumexp(x)` in double-double, one rounding."""
+    return _log_softmax_f64_into([float(v) for v in values])
+
+
+def softmax_f32(values):
+    """f32 softmax: one cast of the f64 kernel, f32 NaN payload preserved."""
+    xs = [_f32(float(v)) for v in values]
+    for v in xs:
+        if math.isnan(v):
+            return [v] * len(xs)
+    return [_cast_f32_result(v) for v in _softmax_f64_into(xs)]
+
+
+def log_softmax_f32(values):
+    """f32 log-softmax: one cast of the f64 kernel, f32 NaN payload preserved."""
+    xs = [_f32(float(v)) for v in values]
+    for v in xs:
+        if math.isnan(v):
+            return [v] * len(xs)
+    return [_cast_f32_result(v) for v in _log_softmax_f64_into(xs)]

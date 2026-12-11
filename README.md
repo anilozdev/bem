@@ -45,6 +45,10 @@ all four by contract:
   `libm` anywhere (`sqrt` uses the IEEE-mandated hardware operation).
   Every activation threshold is a fixed constant, so the branch taken
   does not depend on the OS, compiler, or CPU.
+- **Slice `logsumexp` / `softmax` / `log_softmax`** (f32 and f64) — the
+  max is exact, shifted exponentials are summed in double-double on
+  that same 64-leaf tree, and each output is one rounding of the
+  pair. f32 promotes, runs the f64 kernel, and casts once.
 
 ## Layout
 
@@ -106,6 +110,17 @@ pub fn deterministic_layer(weights: &[f32], input: &[f32], bias: f32) -> f32 {
 }
 ```
 
+```rust
+use bem_elem::{log_softmax_f32, logsumexp_f32, softmax_f32};
+
+let logits = [1.0f32, 2.0, 3.0];
+let lse = logsumexp_f32(&logits);
+let mut probs = [0.0f32; 3];
+softmax_f32(&logits, &mut probs);
+let mut log_probs = [0.0f32; 3];
+log_softmax_f32(&logits, &mut log_probs);
+```
+
 ## Python usage
 
 ```python
@@ -118,6 +133,11 @@ inputs = rng.standard_normal(4096, dtype=np.float32)
 
 out = bem_py.deterministic_layer(weights, inputs, bias=0.125)
 assert bem_py.to_bits_f32(out) == bem_py.rust_reference_bits(weights, inputs, 0.125)
+
+logits = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+probs = bem_py.softmax_f32(logits)          # new float32 array, zero-copy read
+log_probs = bem_py.log_softmax_f32(logits)
+lse = bem_py.logsumexp_f32(logits)
 ```
 
 PyTorch tensors are accepted directly (converted via NumPy with no
@@ -173,9 +193,9 @@ release builds produce identical bytes.
 ## Verification status
 
 - Golden vectors vs mpmath at 80 digits: **0 mismatches**
-  (`cargo test -p bem-elem --test vectors`).
+  (`cargo test -p bem-elem --test vectors` and `--test softmax_vectors`).
 - Cross-language differential (Rust vs pure-Python mirror):
-  3,032 checks, **max ULP = 0** (`run_differential.py`).
+  4,918 checks, **max ULP = 0** (`run_differential.py`).
 - Chained drift: 10,000-step Lorenz bit-identical at steps
   1000/5000/10000 across Rust and Python; STFT-chain SHA-256 identical.
 - Exhaustive f32 sweeps over all 2³² patterns, parallel and

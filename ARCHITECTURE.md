@@ -9,7 +9,8 @@
                       NumPy/PyTorch buffers are passed by pointer.
   2  bem-elem         exp/exp2/expm1, ln/log2/log1p, sin/cos, tanh, erf,
                       sigmoid/log_sigmoid/softplus/silu/gelu, pow,
-                      sqrt in double-double arithmetic (no host libm)
+                      sqrt, and slice logsumexp/softmax/log_softmax
+                      in double-double arithmetic (no host libm)
   1  bem-core         StrictSep/StrictFma MACs; 64-element-leaf fixed
                       reduction tree; GEMM via transposed B + reusable
                       zero-allocation scratch (bit-identical)
@@ -91,6 +92,28 @@ the same per-operation IEEE rounding.
   payload and signed zero, then return one cast of the f64 result —
   the same double-rounding route the golden generator and
   `bem exhaustive` compare against.
+- **`logsumexp`, `softmax`, `log_softmax`** (`softmax.rs`, mirrored in
+  `reference.py`). The maximum is an index-order fold (`v > m`).
+  Shifted exponentials are double-doubles (`1` when `x_i` equals the
+  max; `exp` of the error-free difference otherwise) and are summed
+  with bem-core's topology: 64-element leaves, four lanes
+  `(l0+l1)+(l2+l3)`, adjacent-pair tree. The lane operation is
+  double-double addition, not `sum_f64` — the extra limb is kept
+  until one `to_f64` (`hi + lo`). `logsumexp` is `m + ln(sum)`, and
+  when the sum is the exact pair `(1, 0)` the `ln` is skipped
+  (`ln 1 = 0`; a zero maximum becomes `+0`). `softmax` divides each
+  shifted exponential by that sum. `log_softmax` subtracts the
+  double-double log-sum-exp (not the already-rounded f64) and rounds
+  once. f32 promotes with `f64::from`, runs that kernel, and casts
+  once, except that the first f32 NaN payload is preserved and a NaN
+  this kernel manufactures is the quiet payload `0x7fc00000`
+  (f64 `0x7ff8000000000000`). Empty input: log-sum-exp is `-∞`.
+  Any NaN wins over `+∞` and fills every softmax / log-softmax
+  output. Any `+∞` and no NaN: log-sum-exp is `+∞`, softmax writes
+  `1/k` on those positions and `+0` elsewhere, log-softmax writes
+  `-∞` on finite inputs and a canonical NaN on non-finite inputs.
+  All `-∞`: log-sum-exp is `-∞`; softmax and log-softmax are
+  canonical NaN. `out` may alias the input.
 - **Rounding out:** DD→f64 is a single f64 addition of the pair (the
   pair's exact sum). DD→f32 uses a midpoint/step-to-neighbour method —
   the pair is compared against the exact f32 midpoints adjacent to the
@@ -117,7 +140,8 @@ kernel at runtime.
 
 Line-oriented heuristic scanner (no Python grammar dependency):
 flags host-libm calls (`np.exp`, `math.sin`, `torch.tanh`, …), `**`/`.pow(`,
-activations routed through libm (`gelu`, `silu`, `sigmoid`, …),
+activations routed through libm (`gelu`, `silu`, `sigmoid`,
+`softmax`, `log_softmax`, …), `logsumexp`,
 unspecified-order reductions (`sum`, `mean`, `matmul`, `@`, …), and
 `a * b + c`-shaped assignments that may be FMA-contracted. Advisory
 only — each finding is a site to review, by design.

@@ -26,7 +26,7 @@ pub enum FindingKind {
     HostLibmCall,
     /// A `**` / `.pow(` power operation routed through host libm.
     HostPow,
-    /// An activation (`gelu`, `silu`, `sigmoid`) implemented via host libm.
+    /// An activation (`gelu`, `silu`, `sigmoid`, `softmax`) implemented via host libm.
     LibmActivation,
     /// A reduction or matmul whose accumulation order is unspecified.
     UnspecifiedReduction,
@@ -105,6 +105,98 @@ const ACTIVATIONS: &[&str] = &[
     "nn.Sigmoid",
 ];
 
+/// `(pattern, replacement, kind)`. Longer qualified names come first so a
+/// `torch.nn.functional.softmax` hit is the functional spelling; shorter
+/// names do not match inside those strings (`torch.softmax` is not a
+/// substring of `torch.nn.functional.softmax`).
+const SLICE_FNS: &[(&str, &str, FindingKind)] = &[
+    (
+        "scipy.special.log_softmax",
+        "bem_py.log_softmax_f32 or bem_py.log_softmax_f64",
+        FindingKind::LibmActivation,
+    ),
+    (
+        "scipy.special.logsumexp",
+        "bem_py.logsumexp_f32 or bem_py.logsumexp_f64",
+        FindingKind::UnspecifiedReduction,
+    ),
+    (
+        "scipy.special.softmax",
+        "bem_py.softmax_f32 or bem_py.softmax_f64",
+        FindingKind::LibmActivation,
+    ),
+    (
+        "torch.nn.functional.log_softmax",
+        "bem_py.log_softmax_f32 or bem_py.log_softmax_f64",
+        FindingKind::LibmActivation,
+    ),
+    (
+        "torch.nn.functional.softmax",
+        "bem_py.softmax_f32 or bem_py.softmax_f64",
+        FindingKind::LibmActivation,
+    ),
+    (
+        "torch.special.log_softmax",
+        "bem_py.log_softmax_f32 or bem_py.log_softmax_f64",
+        FindingKind::LibmActivation,
+    ),
+    (
+        "torch.special.logsumexp",
+        "bem_py.logsumexp_f32 or bem_py.logsumexp_f64",
+        FindingKind::UnspecifiedReduction,
+    ),
+    (
+        "torch.special.softmax",
+        "bem_py.softmax_f32 or bem_py.softmax_f64",
+        FindingKind::LibmActivation,
+    ),
+    (
+        "torch.log_softmax",
+        "bem_py.log_softmax_f32 or bem_py.log_softmax_f64",
+        FindingKind::LibmActivation,
+    ),
+    (
+        "torch.logsumexp",
+        "bem_py.logsumexp_f32 or bem_py.logsumexp_f64",
+        FindingKind::UnspecifiedReduction,
+    ),
+    (
+        "torch.softmax",
+        "bem_py.softmax_f32 or bem_py.softmax_f64",
+        FindingKind::LibmActivation,
+    ),
+    (
+        "numpy.logsumexp",
+        "bem_py.logsumexp_f32 or bem_py.logsumexp_f64",
+        FindingKind::UnspecifiedReduction,
+    ),
+    (
+        "np.logsumexp",
+        "bem_py.logsumexp_f32 or bem_py.logsumexp_f64",
+        FindingKind::UnspecifiedReduction,
+    ),
+    (
+        "f.log_softmax",
+        "bem_py.log_softmax_f32 or bem_py.log_softmax_f64",
+        FindingKind::LibmActivation,
+    ),
+    (
+        "f.softmax",
+        "bem_py.softmax_f32 or bem_py.softmax_f64",
+        FindingKind::LibmActivation,
+    ),
+    (
+        "nn.logsoftmax",
+        "bem_py.log_softmax_f32 or bem_py.log_softmax_f64",
+        FindingKind::LibmActivation,
+    ),
+    (
+        "nn.softmax",
+        "bem_py.softmax_f32 or bem_py.softmax_f64",
+        FindingKind::LibmActivation,
+    ),
+];
+
 const REDUCTIONS: &[(&str, &str)] = &[
     (".sum(", "method sum order depends on backend/SIMD width"),
     ("np.sum", "NumPy sum uses pairwise summation"),
@@ -155,6 +247,19 @@ pub fn analyze_python(source: &str) -> Vec<Finding> {
                     message: format!(
                         "activation `{pat}` is evaluated through host libm; \
                          evaluate it from bem_elem primitives (tanh/erf) instead"
+                    ),
+                });
+            }
+        }
+        for (pat, repl, kind) in SLICE_FNS {
+            if let Some(pos) = lower.find(pat) {
+                findings.push(Finding {
+                    line: line_no,
+                    column: pos + 1,
+                    kind: *kind,
+                    snippet: trimmed.to_string(),
+                    message: format!(
+                        "`{pat}` follows a backend-defined reduction order; use {repl} instead"
                     ),
                 });
             }
@@ -248,8 +353,35 @@ def f(x, w, b):
 
     #[test]
     fn bem_code_is_clean() {
-        let src = "import bem_py\nout = bem_py.deterministic_layer(w, x, bias=0.125)\n";
-        assert!(analyze_python(src).is_empty());
+        let src = "import bem_py\nout = bem_py.deterministic_layer(w, x, bias=0.125)\n\
+                   probs = bem_py.softmax_f32(logits)\n\
+                   lse = bem_py.logsumexp_f64(logits)\n";
+        assert!(analyze_python(src).is_empty(), "{:?}", analyze_python(src));
+    }
+
+    #[test]
+    fn flags_softmax_family() {
+        let src = "\
+y = scipy.special.softmax(x)
+z = torch.log_softmax(x, dim=-1)
+w = torch.logsumexp(x, dim=-1)
+u = F.softmax(x, dim=-1)
+v = np.logsumexp(x)
+";
+        let findings = analyze_python(src);
+        let msgs: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+        assert!(
+            msgs.iter().any(|m| m.contains("bem_py.softmax_f32")),
+            "{msgs:?}"
+        );
+        assert!(msgs.iter().any(|m| m.contains("bem_py.log_softmax_f64")));
+        assert!(msgs.iter().any(|m| m.contains("bem_py.logsumexp_f64")));
+        assert!(findings
+            .iter()
+            .any(|f| f.kind == FindingKind::LibmActivation));
+        assert!(findings
+            .iter()
+            .any(|f| f.kind == FindingKind::UnspecifiedReduction));
     }
 
     #[test]
