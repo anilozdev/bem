@@ -10,6 +10,12 @@ The library is copied into `bem_py/_libs/` inside the wheel (the
 loader in `bem_py/__init__.py` checks that location first). The
 wheel is a plain PEP 427 archive (METADATA/WHEEL/RECORD with
 SHA-256 entries) with a deterministic zip timestamp.
+
+METADATA is assembled from `python/pyproject.toml` (summary, license,
+requires-python, keywords, classifiers, project URLs, and optional
+extras) plus the repository README as the markdown long description.
+setuptools cannot point `readme` at a file outside `python/`, so this
+script is what puts the README on PyPI.
 """
 
 from __future__ import annotations
@@ -18,7 +24,6 @@ import argparse
 import base64
 import hashlib
 import platform
-import re
 import sys
 import zipfile
 from pathlib import Path
@@ -55,11 +60,246 @@ def default_plat_tag() -> str:
 def read_version(explicit: str | None) -> str:
     if explicit:
         return explicit
-    text = (ROOT / "python" / "pyproject.toml").read_text(encoding="utf-8")
-    m = re.search(r'^\s*version\s*=\s*"([^"]+)"', text, re.MULTILINE)
-    if not m:
+    project = load_pyproject()["project"]
+    version = project.get("version")
+    if not isinstance(version, str) or not version:
         raise SystemExit("could not determine version from python/pyproject.toml")
-    return m.group(1)
+    return version
+
+
+def _strip_comment(line: str) -> str:
+    """Drop a `#` comment that is not inside a double-quoted string."""
+    out: list[str] = []
+    in_str = False
+    esc = False
+    for ch in line:
+        if in_str:
+            out.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == "#":
+            break
+        if ch == '"':
+            in_str = True
+        out.append(ch)
+    return "".join(out).strip()
+
+
+def _balanced(text: str) -> bool:
+    """True when [], {}, and quotes are balanced (good enough for our toml)."""
+    square = curly = 0
+    in_str = False
+    esc = False
+    for ch in text:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "[":
+            square += 1
+        elif ch == "]":
+            square -= 1
+        elif ch == "{":
+            curly += 1
+        elif ch == "}":
+            curly -= 1
+    return square == 0 and curly == 0 and not in_str
+
+
+def _parse_string(text: str) -> str:
+    text = text.strip()
+    if len(text) < 2 or text[0] != '"' or text[-1] != '"':
+        raise SystemExit(f"expected a quoted string, got: {text!r}")
+    return bytes(text[1:-1], "utf-8").decode("unicode_escape")
+
+
+def _split_toplevel(text: str, sep: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    in_str = False
+    esc = False
+    depth = 0
+    for ch in text:
+        if in_str:
+            buf.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            buf.append(ch)
+        elif ch in "[{":
+            depth += 1
+            buf.append(ch)
+        elif ch in "]}":
+            depth -= 1
+            buf.append(ch)
+        elif ch == sep and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _parse_value(text: str):
+    text = text.strip()
+    if text.startswith('"'):
+        return _parse_string(text)
+    if text.startswith("["):
+        inner = text[1:-1].strip()
+        if not inner:
+            return []
+        return [_parse_value(part) for part in _split_toplevel(inner, ",")]
+    if text.startswith("{"):
+        inner = text[1:-1].strip()
+        table: dict[str, object] = {}
+        if not inner:
+            return table
+        for part in _split_toplevel(inner, ","):
+            key, val = part.split("=", 1)
+            table[key.strip()] = _parse_value(val)
+        return table
+    return text
+
+
+def load_pyproject() -> dict[str, dict]:
+    """Read the `[project]` tables from python/pyproject.toml.
+
+    Stdlib-only (no tomllib) so the release wheel build stays on the
+    same interpreter floor as the rest of this script.
+    """
+    text = (ROOT / "python" / "pyproject.toml").read_text(encoding="utf-8")
+    tables: dict[str, dict] = {"": {}}
+    current = ""
+    pending_key: str | None = None
+    buf = ""
+    for raw in text.splitlines():
+        line = _strip_comment(raw)
+        if pending_key is not None:
+            buf += " " + line
+            if _balanced(buf):
+                tables[current][pending_key] = _parse_value(buf)
+                pending_key = None
+                buf = ""
+            continue
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]") and "=" not in line:
+            current = line[1:-1].strip()
+            tables.setdefault(current, {})
+            continue
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if (val.startswith("[") or val.startswith("{")) and not _balanced(val):
+            pending_key = key
+            buf = val
+            continue
+        tables[current][key] = _parse_value(val)
+    if pending_key is not None:
+        raise SystemExit(f"unclosed value for {pending_key!r} in pyproject.toml")
+    return tables
+
+
+def render_metadata(version: str) -> str:
+    """Core metadata + README long description for the wheel METADATA file."""
+    tables = load_pyproject()
+    project = tables.get("project")
+    if not project:
+        raise SystemExit("python/pyproject.toml has no [project] table")
+    urls = tables.get("project.urls") or {}
+    extras = tables.get("project.optional-dependencies") or {}
+
+    summary = project.get("description")
+    if not isinstance(summary, str) or not summary:
+        raise SystemExit("[project].description is missing")
+    license_field = project.get("license")
+    if isinstance(license_field, dict):
+        license_text = str(license_field.get("text") or "")
+    else:
+        license_text = str(license_field or "")
+    if not license_text:
+        raise SystemExit("[project].license is missing")
+    requires = project.get("requires-python")
+    if not isinstance(requires, str):
+        raise SystemExit("[project].requires-python is missing")
+    keywords = project.get("keywords") or []
+    classifiers = project.get("classifiers") or []
+    if not isinstance(keywords, list) or not keywords:
+        raise SystemExit("[project].keywords is missing")
+    if not isinstance(classifiers, list) or not classifiers:
+        raise SystemExit("[project].classifiers is missing")
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    if not readme.endswith("\n"):
+        readme += "\n"
+
+    lines = [
+        "Metadata-Version: 2.1",
+        f"Name: {PROJECT_NAME}",
+        f"Version: {version}",
+        f"Summary: {summary}",
+        f"License: {license_text}",
+    ]
+    for label, url in urls.items():
+        lines.append(f"Project-URL: {label}, {url}")
+    lines.append("Keywords: " + ",".join(str(k) for k in keywords))
+    for classifier in classifiers:
+        lines.append(f"Classifier: {classifier}")
+    lines.append(f"Requires-Python: {requires}")
+    lines.append("Description-Content-Type: text/markdown")
+    # Stable extra order matches the historical hand-written METADATA.
+    for extra in ("numpy", "torch", "test"):
+        deps = extras.get(extra)
+        if not isinstance(deps, list):
+            raise SystemExit(f"missing [project.optional-dependencies].{extra}")
+        lines.append(f"Provides-Extra: {extra}")
+        for dep in deps:
+            lines.append(f'Requires-Dist: {dep}; extra == "{extra}"')
+
+    metadata = "\n".join(lines) + "\n\n" + readme
+    _require_metadata(metadata)
+    return metadata
+
+
+def _require_metadata(metadata: str) -> None:
+    header, sep, body = metadata.partition("\n\n")
+    required = [
+        "Project-URL: Homepage, https://github.com/anilozdev/bem",
+        "Project-URL: Changelog, https://github.com/anilozdev/bem/blob/main/CHANGELOG.md",
+        "Project-URL: Issues, https://github.com/anilozdev/bem/issues",
+        "Project-URL: Source, https://github.com/anilozdev/bem",
+        "Keywords: ",
+        "Classifier: Development Status :: 4 - Beta",
+        "Classifier: License :: OSI Approved :: MIT License",
+        "Description-Content-Type: text/markdown",
+    ]
+    missing = [item for item in required if item not in header]
+    if not sep or not body.startswith("# BitExact-Math"):
+        missing.append("README long description")
+    if missing:
+        raise SystemExit("wheel METADATA missing: " + "; ".join(missing))
 
 
 def sha256_record(data: bytes) -> tuple[str, int]:
@@ -89,21 +329,7 @@ def main() -> int:
         out_dir = ROOT / out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    metadata = (
-        "Metadata-Version: 2.1\n"
-        f"Name: {PROJECT_NAME}\n"
-        f"Version: {version}\n"
-        "Summary: Python bridge for the BitExact-Math deterministic floating-point kernel\n"
-        "License: MIT\n"
-        "Requires-Python: >=3.9\n"
-        "Provides-Extra: numpy\n"
-        'Requires-Dist: numpy; extra == "numpy"\n'
-        "Provides-Extra: torch\n"
-        'Requires-Dist: torch; extra == "torch"\n'
-        "Provides-Extra: test\n"
-        'Requires-Dist: mpmath; extra == "test"\n'
-        'Requires-Dist: numpy; extra == "test"\n'
-    )
+    metadata = render_metadata(version)
     wheel_meta = (
         "Wheel-Version: 1.0\n"
         "Generator: bem scripts/build_wheel.py\n"

@@ -6,6 +6,10 @@ rust-version = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }
 homepage = { workspace = true }
+documentation = "https://docs.rs/bem-elem"
+keywords = { workspace = true }
+categories = { workspace = true }
+readme = "README.md"
 description = "Self-contained correctly-rounded transcendental functions (no host libm)"
 
 [dev-dependencies]

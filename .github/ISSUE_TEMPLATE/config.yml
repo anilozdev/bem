@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/anilozdev/bem/security/advisories/new
+    about: Report security issues privately via GitHub Security Advisories. Do not open a public issue.
+  - name: PyPI package (bitexact-math)
+    url: https://pypi.org/project/bitexact-math/
+    about: The Python package (import name bem_py).
+  - name: crates.io (bem-core)
+    url: https://crates.io/crates/bem-core
+    about: The Rust crates (bem-core, bem-elem, bem-ffi, bem-audit, bem-cli).

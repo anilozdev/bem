@@ -6,6 +6,10 @@ rust-version = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }
 homepage = { workspace = true }
+documentation = "https://docs.rs/bem-cli"
+keywords = { workspace = true }
+categories = { workspace = true }
+readme = "README.md"
 description = "ULP diff reporter and adversarial vector generator"
 
 [[bin]]

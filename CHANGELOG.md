@@ -36,6 +36,19 @@ The workspace version is declared in `Cargo.toml` (`workspace.package.version = 
   `e5a2be0820033bc350a4bfe7451527b3fce76fb64683c14696815e43b12bbbd2`.
   New manifest: 52 lines, 4,043 bytes, SHA-256
   `fa79b69dbe5c273a6d6cf195417488c8d8b95a796aefd473016f2e55ff8c0353`.
+- Discoverability and community files: README badges (CI, PyPI,
+  crates.io, docs.rs, license, Python versions) and an Install section
+  (`pip install bitexact-math`, `cargo add bem-core bem-elem`,
+  `cargo install bem-cli`); `CONTRIBUTING.md`, Contributor Covenant
+  `CODE_OF_CONDUCT.md`, `SECURITY.md`, GitHub issue templates, and a
+  pull request template. No output bits change.
+- Package metadata for the next release (versions are unchanged, so
+  this ships with the next publish): PyPI `keywords`, `classifiers`,
+  and project URLs (Changelog, Issues, Source) are written into the
+  wheel `METADATA` by `scripts/build_wheel.py`, including the README as
+  the markdown long description. Publishable crates inherit `keywords`
+  and `categories` and declare `readme` plus a docs.rs `documentation`
+  URL.
 
 ## [0.1.0] - 2026-12-10
 
