@@ -4,25 +4,58 @@ All notable changes to BitExact-Math (BEM) will be documented in this file.
 
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.1.0"`).
+The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.2.0"`).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
 ### Added
 
+- **`log1p` and scalar activations** (`sigmoid`, `log_sigmoid`,
+  `softplus`, `silu`, `gelu`) for `f32` and `f64`, on the existing
+  double-double engine with one final rounding. GELU is the exact
+  `0.5·x·(1+erf(x/√2))` form, not the tanh approximation. Every
+  branch and threshold is a fixed constant (`log1p` series for
+  `|x| < 1/16`; sigmoid saturates at `+40` / `-750`; softplus is
+  linear for `x ≥ 40`; gelu is linear for `x ≥ 10` and flushes to
+  `-0` for `x ≤ -50`). f32 is one cast of the f64 result, which is
+  the route the golden vectors and `bem exhaustive` already check.
+  Signed zero is preserved (`log1p(-0) = -0`, `silu(±0) = ±0`,
+  `gelu(±0) = ±0`, `gelu(-∞) = -0`).
+- C ABI: `bem_log1p_{f32,f64}`, `bem_sigmoid_{f32,f64}`,
+  `bem_log_sigmoid_{f32,f64}`, `bem_softplus_{f32,f64}`,
+  `bem_silu_{f32,f64}`, `bem_gelu_{f32,f64}` (declared in `bem.h`;
+  no new `*_buf` symbols). Python: matching `bem_py` wrappers and a
+  pure-Python mirror in `reference.py`.
+- CLI: `bem eval` accepts the six names; `bem exhaustive --fn` accepts
+  them (and `all` expands to include them). `log1p`'s host oracle is
+  `ln_1p`; the activations have no host `std` equivalent.
+- Golden vectors and the differential suite cover the six functions
+  (3,032 checks, max ULP = 0). The fingerprint manifest appends
+  twelve lines after `stft_mel_conv_istft_f32`; the previous 40 lines
+  (3,125 bytes) are an unchanged prefix whose SHA-256 is still
+  `e5a2be0820033bc350a4bfe7451527b3fce76fb64683c14696815e43b12bbbd2`.
+  New manifest: 52 lines, 4,043 bytes, SHA-256
+  `fa79b69dbe5c273a6d6cf195417488c8d8b95a796aefd473016f2e55ff8c0353`.
 - Discoverability and community files: README badges (CI, PyPI,
   crates.io, docs.rs, license, Python versions) and an Install section
   (`pip install bitexact-math`, `cargo add bem-core bem-elem`,
   `cargo install bem-cli`); `CONTRIBUTING.md`, Contributor Covenant
   `CODE_OF_CONDUCT.md`, `SECURITY.md`, GitHub issue templates, and a
   pull request template. No output bits change.
-- Package metadata for the next release (versions are unchanged, so
-  this ships with the next publish): PyPI `keywords`, `classifiers`,
-  and project URLs (Changelog, Issues, Source) are written into the
-  wheel `METADATA` by `scripts/build_wheel.py`, including the README as
-  the markdown long description. Publishable crates inherit `keywords`
-  and `categories` and declare `readme` plus a docs.rs `documentation`
-  URL.
+- Package metadata: PyPI `keywords`, `classifiers`, and project URLs
+  (Changelog, Issues, Source) are written into the wheel `METADATA` by
+  `scripts/build_wheel.py`, including the README as the markdown long
+  description. Publishable crates inherit `keywords` and `categories`
+  and declare `readme` plus a docs.rs `documentation` URL.
+
+### Changed
+
+- Workspace version is `0.2.0` in the root `Cargo.toml` and
+  `python/pyproject.toml`. Path dependencies between publishable
+  crates (`bem-elem`'s dev-dependency on `bem-core`, `bem-ffi`, and
+  `bem-cli`) and the unpublished `bem-bench` package match `0.2.0`.
 
 ## [0.1.0] - 2026-12-10
 

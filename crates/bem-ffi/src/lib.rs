@@ -186,6 +186,12 @@ scalar_f32!(cos_f32, bem_cos_f32);
 scalar_f32!(tanh_f32, bem_tanh_f32);
 scalar_f32!(erf_f32, bem_erf_f32);
 scalar_f32!(sqrt_f32, bem_sqrt_f32);
+scalar_f32!(log1p_f32, bem_log1p_f32);
+scalar_f32!(sigmoid_f32, bem_sigmoid_f32);
+scalar_f32!(log_sigmoid_f32, bem_log_sigmoid_f32);
+scalar_f32!(softplus_f32, bem_softplus_f32);
+scalar_f32!(silu_f32, bem_silu_f32);
+scalar_f32!(gelu_f32, bem_gelu_f32);
 
 scalar_f64!(exp_f64, bem_exp_f64);
 scalar_f64!(exp2_f64, bem_exp2_f64);
@@ -197,6 +203,12 @@ scalar_f64!(cos_f64, bem_cos_f64);
 scalar_f64!(tanh_f64, bem_tanh_f64);
 scalar_f64!(erf_f64, bem_erf_f64);
 scalar_f64!(sqrt_f64, bem_sqrt_f64);
+scalar_f64!(log1p_f64, bem_log1p_f64);
+scalar_f64!(sigmoid_f64, bem_sigmoid_f64);
+scalar_f64!(log_sigmoid_f64, bem_log_sigmoid_f64);
+scalar_f64!(softplus_f64, bem_softplus_f64);
+scalar_f64!(silu_f64, bem_silu_f64);
+scalar_f64!(gelu_f64, bem_gelu_f64);
 
 #[no_mangle]
 pub extern "C" fn bem_pow_f32(x: f32, y: f32) -> f32 {

@@ -94,6 +94,17 @@ float bem_tanh_f32(float x);
 float bem_erf_f32(float x);
 float bem_sqrt_f32(float x);
 float bem_pow_f32(float x, float y);
+/* log1p and the scalar ML activations. Every threshold is a fixed
+ * constant (see bem-elem activate.rs): sigmoid saturates at +40 / -750,
+ * softplus is linear for x >= 40, gelu is the erf form
+ * 0.5*x*(1+erf(x/sqrt(2))) — not the tanh approximation. f32 is one
+ * cast of the f64 result. */
+float bem_log1p_f32(float x);
+float bem_sigmoid_f32(float x);
+float bem_log_sigmoid_f32(float x);
+float bem_softplus_f32(float x);
+float bem_silu_f32(float x);
+float bem_gelu_f32(float x);
 
 /* ---- Elementary functions (f64) ------------------------------------ */
 double bem_exp_f64(double x);
@@ -107,6 +118,12 @@ double bem_tanh_f64(double x);
 double bem_erf_f64(double x);
 double bem_sqrt_f64(double x);
 double bem_pow_f64(double x, double y);
+double bem_log1p_f64(double x);
+double bem_sigmoid_f64(double x);
+double bem_log_sigmoid_f64(double x);
+double bem_softplus_f64(double x);
+double bem_silu_f64(double x);
+double bem_gelu_f64(double x);
 
 /* ---- In-place elementwise buffers ---------------------------------- */
 /* Apply the named function elementwise in place over `len` elements;

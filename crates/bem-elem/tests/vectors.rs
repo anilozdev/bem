@@ -18,6 +18,12 @@ fn eval_f32(name: &str, x: f32) -> f32 {
         "tanh" => tanh_f32(x),
         "erf" => erf_f32(x),
         "sqrt" => sqrt_f32(x),
+        "log1p" => log1p_f32(x),
+        "sigmoid" => sigmoid_f32(x),
+        "log_sigmoid" => log_sigmoid_f32(x),
+        "softplus" => softplus_f32(x),
+        "silu" => silu_f32(x),
+        "gelu" => gelu_f32(x),
         other => panic!("unknown f32 function {other}"),
     }
 }
@@ -34,6 +40,12 @@ fn eval_f64(name: &str, x: f64) -> f64 {
         "tanh" => tanh_f64(x),
         "erf" => erf_f64(x),
         "sqrt" => sqrt_f64(x),
+        "log1p" => log1p_f64(x),
+        "sigmoid" => sigmoid_f64(x),
+        "log_sigmoid" => log_sigmoid_f64(x),
+        "softplus" => softplus_f64(x),
+        "silu" => silu_f64(x),
+        "gelu" => gelu_f64(x),
         other => panic!("unknown f64 function {other}"),
     }
 }
@@ -74,7 +86,22 @@ fn f32_golden_vectors() {
     }
     assert!(checked > 400, "only {checked} f32 vectors checked");
     for name in [
-        "exp", "exp2", "expm1", "ln", "log2", "sin", "cos", "tanh", "erf", "sqrt",
+        "exp",
+        "exp2",
+        "expm1",
+        "ln",
+        "log2",
+        "sin",
+        "cos",
+        "tanh",
+        "erf",
+        "sqrt",
+        "log1p",
+        "sigmoid",
+        "log_sigmoid",
+        "softplus",
+        "silu",
+        "gelu",
     ] {
         assert!(
             counts.get(name).copied().unwrap_or(0) >= 20,

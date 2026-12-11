@@ -48,6 +48,18 @@ __all__ = [
     "tanh_f64",
     "erf_f32",
     "erf_f64",
+    "log1p_f32",
+    "log1p_f64",
+    "sigmoid_f32",
+    "sigmoid_f64",
+    "log_sigmoid_f32",
+    "log_sigmoid_f64",
+    "softplus_f32",
+    "softplus_f64",
+    "silu_f32",
+    "silu_f64",
+    "gelu_f32",
+    "gelu_f64",
     "sqrt_f32",
     "sqrt_f64",
     "pow_f32",
@@ -126,6 +138,7 @@ def _declare_signatures(lib):
     lib.bem_mul_add_fused_f32.argtypes = [f32, f32, f32]
     for name in (
         "exp", "exp2", "expm1", "ln", "log2", "sin", "cos", "tanh", "erf", "sqrt",
+        "log1p", "sigmoid", "log_sigmoid", "softplus", "silu", "gelu",
     ):
         for typ, suffix in ((f32, "f32"), (f64, "f64")):
             fn = getattr(lib, f"bem_{name}_{suffix}")
@@ -349,6 +362,54 @@ def erf_f32(x):
 
 def erf_f64(x):
     return _scalar("bem_erf_f64", x)
+
+
+def log1p_f32(x):
+    return _scalar("bem_log1p_f32", x)
+
+
+def log1p_f64(x):
+    return _scalar("bem_log1p_f64", x)
+
+
+def sigmoid_f32(x):
+    return _scalar("bem_sigmoid_f32", x)
+
+
+def sigmoid_f64(x):
+    return _scalar("bem_sigmoid_f64", x)
+
+
+def log_sigmoid_f32(x):
+    return _scalar("bem_log_sigmoid_f32", x)
+
+
+def log_sigmoid_f64(x):
+    return _scalar("bem_log_sigmoid_f64", x)
+
+
+def softplus_f32(x):
+    return _scalar("bem_softplus_f32", x)
+
+
+def softplus_f64(x):
+    return _scalar("bem_softplus_f64", x)
+
+
+def silu_f32(x):
+    return _scalar("bem_silu_f32", x)
+
+
+def silu_f64(x):
+    return _scalar("bem_silu_f64", x)
+
+
+def gelu_f32(x):
+    return _scalar("bem_gelu_f32", x)
+
+
+def gelu_f64(x):
+    return _scalar("bem_gelu_f64", x)
 
 
 def sqrt_f32(x):

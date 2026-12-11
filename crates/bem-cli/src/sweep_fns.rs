@@ -43,6 +43,42 @@ pub(crate) static DESCRIPTORS: &[FnDesc] = &[
         bem_f64_cast: |x| bem_elem::erf_f64(f64::from(x)) as f32,
         host_f32: None,
     },
+    FnDesc {
+        name: "log1p",
+        bem_f32: bem_elem::log1p_f32,
+        bem_f64_cast: |x| bem_elem::log1p_f64(f64::from(x)) as f32,
+        host_f32: Some(|x| x.ln_1p()),
+    },
+    FnDesc {
+        name: "sigmoid",
+        bem_f32: bem_elem::sigmoid_f32,
+        bem_f64_cast: |x| bem_elem::sigmoid_f64(f64::from(x)) as f32,
+        host_f32: None,
+    },
+    FnDesc {
+        name: "log_sigmoid",
+        bem_f32: bem_elem::log_sigmoid_f32,
+        bem_f64_cast: |x| bem_elem::log_sigmoid_f64(f64::from(x)) as f32,
+        host_f32: None,
+    },
+    FnDesc {
+        name: "softplus",
+        bem_f32: bem_elem::softplus_f32,
+        bem_f64_cast: |x| bem_elem::softplus_f64(f64::from(x)) as f32,
+        host_f32: None,
+    },
+    FnDesc {
+        name: "silu",
+        bem_f32: bem_elem::silu_f32,
+        bem_f64_cast: |x| bem_elem::silu_f64(f64::from(x)) as f32,
+        host_f32: None,
+    },
+    FnDesc {
+        name: "gelu",
+        bem_f32: bem_elem::gelu_f32,
+        bem_f64_cast: |x| bem_elem::gelu_f64(f64::from(x)) as f32,
+        host_f32: None,
+    },
 ];
 
 /// Look up a descriptor by bare name or `<name>_f32` token.
@@ -144,10 +180,12 @@ mod tests {
         assert!(descriptor("all").is_none());
         assert!(descriptor("log").is_none());
         assert!(descriptor("erf").expect("erf desc").host_f32.is_none());
-        for name in ["tanh", "exp", "sin"] {
+        assert!(descriptor("log1p").expect("log1p desc").host_f32.is_some());
+        assert!(descriptor("gelu").expect("gelu desc").host_f32.is_none());
+        for name in ["tanh", "exp", "sin", "log1p"] {
             assert!(descriptor(name).expect("desc").host_f32.is_some());
         }
-        assert_eq!(all_descriptors().len(), 4);
+        assert_eq!(all_descriptors().len(), 10);
     }
 
     #[test]

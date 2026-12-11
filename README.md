@@ -15,7 +15,9 @@ compilers, optimisation levels, and CPU architectures.
 The original design document is [`start-plan.md`](start-plan.md); the
 as-built architecture is in [`ARCHITECTURE.md`](ARCHITECTURE.md), and
 repo-specific gotchas for agents are in [`AGENTS.md`](AGENTS.md).
-Release history: [`CHANGELOG.md`](CHANGELOG.md); v0.1.0 notes:
+Release history: [`CHANGELOG.md`](CHANGELOG.md). Current notes
+(v0.2.0): [`docs/RELEASE_NOTES_v0.2.0.md`](docs/RELEASE_NOTES_v0.2.0.md).
+v0.1.0 notes:
 [`docs/RELEASE_NOTES_v0.1.0.md`](docs/RELEASE_NOTES_v0.1.0.md).
 
 ## Why
@@ -34,11 +36,15 @@ all four by contract:
   deterministic binary-tree combine: invariant to SIMD width, thread
   count, and alignment.
 - **Self-contained transcendentals** — `exp`, `exp2`, `expm1`, `ln`,
-  `log2`, `sin`, `cos`, `tanh`, `erf`, `pow` evaluated in
+  `log2`, `log1p`, `sin`, `cos`, `tanh`, `erf`, `pow`, and the scalar
+  activations `sigmoid`, `log_sigmoid`, `softplus`, `silu`, `gelu`
+  (exact `erf` form, not the tanh approximation) evaluated in
   double-double arithmetic (~106-bit significand) with runtime-computed
   constants; sin/cos argument reduction uses exact big-integer
   (Payne–Hanek-style) arithmetic, accurate at any magnitude. No host
   `libm` anywhere (`sqrt` uses the IEEE-mandated hardware operation).
+  Every activation threshold is a fixed constant, so the branch taken
+  does not depend on the OS, compiler, or CPU.
 
 ## Layout
 
@@ -169,7 +175,7 @@ release builds produce identical bytes.
 - Golden vectors vs mpmath at 80 digits: **0 mismatches**
   (`cargo test -p bem-elem --test vectors`).
 - Cross-language differential (Rust vs pure-Python mirror):
-  1,897 checks, **max ULP = 0** (`run_differential.py`).
+  3,032 checks, **max ULP = 0** (`run_differential.py`).
 - Chained drift: 10,000-step Lorenz bit-identical at steps
   1000/5000/10000 across Rust and Python; STFT-chain SHA-256 identical.
 - Exhaustive f32 sweeps over all 2³² patterns, parallel and

@@ -3,8 +3,9 @@
 use crate::fingerprint::{push_line, to_f32s, DigestWriter, Gen};
 use bem_elem::{
     cos_f32, cos_f64, erf_f32, erf_f64, exp2_f32, exp2_f64, exp_f32, exp_f64, expm1_f32, expm1_f64,
-    ln_f32, ln_f64, log2_f32, log2_f64, pow_f32, pow_f64, sin_f32, sin_f64, sqrt_f32, sqrt_f64,
-    tanh_f32, tanh_f64,
+    gelu_f32, gelu_f64, ln_f32, ln_f64, log1p_f32, log1p_f64, log2_f32, log2_f64, log_sigmoid_f32,
+    log_sigmoid_f64, pow_f32, pow_f64, sigmoid_f32, sigmoid_f64, silu_f32, silu_f64, sin_f32,
+    sin_f64, softplus_f32, softplus_f64, sqrt_f32, sqrt_f64, tanh_f32, tanh_f64,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -147,5 +148,64 @@ pub(crate) fn append_elem_digests(out: &mut String) {
         }
         push_line(out, "sin_large_1e30_f64", &hs.finish());
         push_line(out, "cos_large_1e30_f64", &hc.finish());
+    }
+}
+
+/// Append `log1p` and the scalar activations. Called after the historical
+/// manifest (including the STFT line) so existing lines stay a prefix.
+/// Seeds start at `0xA710` and are not reused by `ELEM_CASES`.
+pub(crate) fn append_activation_digests(out: &mut String) {
+    const CASES: &[ElemCase] = &[
+        ElemCase {
+            name: "log1p",
+            domain: Domain::Range(-0.99, 30.0),
+            f32_fn: log1p_f32,
+            f64_fn: log1p_f64,
+        },
+        ElemCase {
+            name: "sigmoid",
+            domain: Domain::Range(-80.0, 80.0),
+            f32_fn: sigmoid_f32,
+            f64_fn: sigmoid_f64,
+        },
+        ElemCase {
+            name: "log_sigmoid",
+            domain: Domain::Range(-80.0, 80.0),
+            f32_fn: log_sigmoid_f32,
+            f64_fn: log_sigmoid_f64,
+        },
+        ElemCase {
+            name: "softplus",
+            domain: Domain::Range(-80.0, 80.0),
+            f32_fn: softplus_f32,
+            f64_fn: softplus_f64,
+        },
+        ElemCase {
+            name: "silu",
+            domain: Domain::Range(-80.0, 80.0),
+            f32_fn: silu_f32,
+            f64_fn: silu_f64,
+        },
+        ElemCase {
+            name: "gelu",
+            domain: Domain::Range(-40.0, 20.0),
+            f32_fn: gelu_f32,
+            f64_fn: gelu_f64,
+        },
+    ];
+    for (idx, case) in CASES.iter().enumerate() {
+        let mut gen = Gen::new(0xA710 + idx as u64);
+        let inputs64 = case_inputs(&mut gen, case.domain, 4096);
+        let mut h64 = DigestWriter::new();
+        for v in inputs64.iter().map(|x| (case.f64_fn)(*x)) {
+            h64.add_f64(v);
+        }
+        push_line(out, &format!("{}_f64", case.name), &h64.finish());
+        let inputs32 = to_f32s(&inputs64);
+        let mut h32 = DigestWriter::new();
+        for v in inputs32.iter().map(|x| (case.f32_fn)(*x)) {
+            h32.add_f32(v);
+        }
+        push_line(out, &format!("{}_f32", case.name), &h32.finish());
     }
 }

@@ -24,7 +24,7 @@ const USAGE: &str = "usage:\n  \
      bem generate <seed> <count>\n  \
      bem ulp-diff <a.txt> <b.txt>\n  \
      bem audit <file.py>\n  \
-     bem exhaustive [--fn tanh|exp|sin|erf|all] [--threads n] [--stride s] [--sample-limit k]\n  \
+     bem exhaustive [--fn tanh|exp|sin|erf|log1p|sigmoid|log_sigmoid|softplus|silu|gelu|all] [--threads n] [--stride s] [--sample-limit k]\n  \
      bem fingerprint [--out <path>]\n  \
      bem version";
 

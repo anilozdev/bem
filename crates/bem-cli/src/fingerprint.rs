@@ -237,6 +237,9 @@ pub(crate) fn generate_manifest() -> String {
         }
         push_line(&mut out, "stft_mel_conv_istft_f32", &h.finish());
     }
+    // Activations are appended after the historical manifest so every
+    // pre-existing line stays a byte-identical prefix.
+    crate::fingerprint_elem::append_activation_digests(&mut out);
     out
 }
 
@@ -315,6 +318,11 @@ mod tests {
             "cos_large_1e30_f64=",
             "lorenz_10000_f32=",
             "stft_mel_conv_istft_f32=",
+            "log1p_f64=",
+            "log1p_f32=",
+            "sigmoid_f64=",
+            "gelu_f32=",
+            "silu_f64=",
         ] {
             assert!(m1.contains(expected), "missing key {expected}");
         }

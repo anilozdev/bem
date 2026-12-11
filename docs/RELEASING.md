@@ -7,14 +7,16 @@ it assumes.
 ## Versioning
 
 - Single version source: `[workspace.package] version` in the root
-  `Cargo.toml` (currently `0.1.0`). Every member crate inherits it.
+  `Cargo.toml` (currently `0.2.0`). Every member crate inherits it.
 - `python/pyproject.toml` (`project.version`) must match. The release
   workflow asserts `Cargo.toml` == `pyproject.toml` == tag (minus the
   leading `v`) on every run.
 - Internal path dependencies between publishable crates must also
-  carry `version = "0.1.0"` (already set for `bem-ffi`/`bem-cli`
+  carry `version = "0.2.0"` (already set for `bem-ffi`/`bem-cli`
   deps and `bem-elem`'s dev-dependency). `bem-bench` is
-  `publish = false` and is never published.
+  `publish = false` and is never published; its path dependencies
+  carry the same version so Cargo's requirement matches the
+  workspace packages.
 
 ## Pre-release checklist
 
@@ -23,7 +25,7 @@ it assumes.
 2. Update `CHANGELOG.md`: move entries from `[Unreleased]` into a new
    `[X.Y.Z] - YYYY-MM-DD` section (Keep a Changelog categories).
 3. Write `docs/RELEASE_NOTES_<tag>.md` (e.g.
-   `docs/RELEASE_NOTES_v0.1.0.md`) from the previous release's file;
+   `docs/RELEASE_NOTES_v0.2.0.md`) from the previous release's file;
    the `github-release` job uses it as the release body when present
    and falls back to generated notes otherwise.
 4. Confirm package metadata is still wired for crates.io and PyPI
