@@ -4,9 +4,11 @@ All notable changes to BitExact-Math (BEM) will be documented in this file.
 
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.2.0"`).
+The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.3.0"`).
 
 ## [Unreleased]
+
+## [0.3.0] - 2026-12-12
 
 ### Added
 
@@ -42,6 +44,13 @@ The workspace version is declared in `Cargo.toml` (`workspace.package.version = 
 - `bem-audit` flags SciPy / PyTorch / NumPy spellings of `softmax`,
   `log_softmax`, and `logsumexp` and names the `bem_py` replacement.
   `bem_py.softmax_*` call sites are not flagged.
+
+### Changed
+
+- Workspace version is `0.3.0` in the root `Cargo.toml` and
+  `python/pyproject.toml`. Path dependencies between publishable
+  crates (`bem-elem`'s dev-dependency on `bem-core`, `bem-ffi`, and
+  `bem-cli`) and the unpublished `bem-bench` package match `0.3.0`.
 
 ## [0.2.0] - 2026-12-11
 

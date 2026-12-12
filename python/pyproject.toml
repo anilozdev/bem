@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bitexact-math"
-version = "0.2.0"
+version = "0.3.0"
 description = "Python bridge for the BitExact-Math deterministic floating-point kernel"
 # NOTE: the root README is the long description. setuptools refuses a
 # readme outside this directory (`_assert_local`), and the release

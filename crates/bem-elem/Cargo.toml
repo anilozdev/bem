@@ -13,7 +13,7 @@ readme = "README.md"
 description = "Self-contained correctly-rounded transcendental functions (no host libm)"
 
 [dev-dependencies]
-bem-core = { version = "0.2.0", path = "../bem-core" }
+bem-core = { version = "0.3.0", path = "../bem-core" }
 
 [lib]
 name = "bem_elem"
