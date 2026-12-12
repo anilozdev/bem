@@ -1,0 +1,795 @@
+# BitExact-Math (BEM) — full overview
+
+BitExact-Math 0.3.0 is a zero-dependency (`std`-only) deterministic
+floating-point kernel for Rust, C, and Python. Identical inputs produce
+identical IEEE-754 `to_bits()` patterns across those languages,
+compilers, optimisation levels, and CPU architectures. The license is
+MIT. This file is a self-contained map of the public surface at that
+version. Signatures below are the ones declared in `crates/bem-core`,
+`crates/bem-elem`, `crates/bem-ffi/include/bem.h`, `python/bem_py`,
+and the `bem` CLI. Workspace version: `Cargo.toml`
+`workspace.package.version = "0.3.0"`, matched by
+`python/pyproject.toml`.
+
+Published crates (crates.io, docs at `https://docs.rs/<crate>`):
+`bem-core`, `bem-elem`, `bem-ffi`, `bem-audit`, `bem-cli`.
+`bem-bench` is `publish = false`. The PyPI distribution is
+`bitexact-math` and the import name is `bem_py`.
+
+These two text files live at the repository root. Crate packages only
+include each crate directory (`bem-ffi` further restricts itself with
+`include`). The wheel builder (`scripts/build_wheel.py`) stages
+`bem_py` sources plus the bundled shared library, and embeds the root
+README as the package long description. `llms.txt` and `llms-full.txt`
+are not copied into those artifacts.
+
+## Install
+
+### Rust
+
+```sh
+cargo add bem-core bem-elem
+cargo install bem-cli
+```
+
+`rust-version` is `1.99` (edition 2021). From a git checkout:
+
+```sh
+cargo test --workspace
+cargo build --release -p bem-ffi -p bem-cli
+cargo run --release -p bem-cli -- eval tanh_f32 0.5 -1.25 10.0
+```
+
+### Python
+
+```sh
+pip install bitexact-math
+```
+
+```python
+import bem_py
+```
+
+Wheels bundle the compiled kernel under `bem_py/_libs/`. From a
+checkout, build the shared library first and put `python/` on
+`PYTHONPATH`:
+
+```sh
+cargo build --release -p bem-ffi
+PYTHONPATH=python python examples/python/numpy_zero_copy.py
+```
+
+`bem_py.load_library` searches, in order: the `BEM_LIB` environment
+variable, `bem_py/_libs/<lib>`, `<repo>/target/release/`,
+`<repo>/target/debug/`, the package directory, then the system loader.
+Library file names: `libbem.so` (Linux), `libbem.dylib` (macOS),
+`bem.dll` (Windows).
+
+NumPy and PyTorch are optional. A contiguous `float32` or `float64`
+array or CPU tensor is passed by pointer. Anything else is converted.
+For softmax `out=`, the buffer must already be contiguous and the
+right dtype; a converting copy is refused.
+
+### C and C++
+
+```sh
+cargo build --release -p bem-ffi
+```
+
+| OS | Shared library | Link |
+|---|---|---|
+| Linux | `target/release/libbem.so` | `-lbem` |
+| macOS | `target/release/libbem.dylib` | `-lbem` |
+| Windows | `target/release/bem.dll` | `target/release/bem.dll.lib` |
+
+Linux (the command CI runs):
+
+```sh
+gcc -std=c99 -Wall -Wextra -Werror -Icrates/bem-ffi/include \
+    examples/c/basic_bem.c -Ltarget/release -lbem \
+    -Wl,-rpath,$PWD/target/release -o /tmp/basic_bem && /tmp/basic_bem
+```
+
+C++17 example: `examples/cpp/bem_raii_demo.cpp` plus the header-only
+wrapper `examples/cpp/bem_raii.hpp`. The header to include is
+`crates/bem-ffi/include/bem.h`. A Rust test
+(`cargo test -p bem-ffi --test header`) fails if an `extern "C"`
+export is missing from that header. Full per-OS notes:
+`docs/FFI_INTEGRATION.md`.
+
+## Determinism contracts
+
+Four effects make "the same formula" diverge across Python and Rust:
+implicit FMA contraction, reduction order (pairwise vs sequential vs
+SIMD lanes), platform `libm`, and intermediate precision or
+tie-breaking. BEM fixes each one by contract.
+
+### FMA (`bem-core`)
+
+`ReductionMode` has two variants.
+
+- `StrictSep`: `round(round(a * b) + c)`. Implemented as a separate
+  multiply and add (`let product = a * b; product + c` in
+  `crates/bem-core/src/fma.rs`). Rust does not contract that pair into
+  a hardware FMA; fusion is `mul_add` only.
+- `StrictFma`: one rounding, `a.mul_add(b, c)` (hardware FMA where
+  the target has it, a software fallback otherwise).
+
+C mode ids: `BEM_MODE_STRICT_SEP` is `0`, `BEM_MODE_STRICT_FMA` is
+`1`. Any other id is invalid. Python accepts `"sep"`, `"StrictSep"`,
+or `0`, and `"fma"`, `"StrictFma"`, or `1`.
+
+`examples/c/basic_bem.c` uses one 5-element f32 vector on which the
+two modes differ by 2 ULP: StrictSep result bits `0xc04177fa`,
+StrictFma result bits `0xc04177f8`.
+
+### Reduction topology
+
+Sums and dots use a fixed tree (`bem-core`): 64-element leaf blocks,
+four lanes combined `(l0 + l1) + (l2 + l3)`, then an adjacent-pair
+binary tree of leaf partials. Parallel dots split whole leaves across
+threads and combine in leaf order. Output bits do not depend on SIMD
+width, thread count, or alignment. `dot_product_*_parallel` is
+bit-identical for every `threads >= 1`.
+
+A sum accumulates each value as a multiply-by-one under the selected
+mode (the same StrictSep or StrictFma product). A dot multiplies the
+paired elements under that mode.
+
+Rust length mismatches panic (`assert_eq`). The C dot/sum functions
+take one shared length; a null pointer with `len > 0`, or an unknown
+mode, returns NaN. `len == 0` does not dereference the pointer.
+Python `dot_f32` / `dot_f64` / `deterministic_layer` raise
+`ValueError` when the two inputs differ in length.
+
+### GEMV and GEMM
+
+Row-major. GEMV is `y = A * x` with `A` stored as `rows * cols`.
+GEMM is `C = A * B` with `A` shaped `m * k` and `B` shaped `k * n`;
+the result is `m * n`. The unsuffixed Rust functions use
+`ReductionMode::StrictSep`. The `_mode` functions take the mode
+explicitly. Internally GEMM transposes `B` and reuses a scratch
+buffer; per-cell bits match a scalar dot. A length mismatch panics
+in Rust.
+
+C `bem_gemm_*` / `bem_gemv_*` return `BEM_OK` (`0`) or
+`BEM_ERR_INVALID` (`1`). On failure `out` is left untouched. Invalid
+cases include a bad mode id and a dimension product that overflows.
+Zero output elements succeed without reading the inputs.
+
+`bem_py` does not define `gemm_*` or `gemv_*`. The NumPy example
+calls `bem_gemm_f32` on the loaded `ctypes.CDLL`.
+
+### Elementary functions and activations
+
+`bem-elem` evaluates `exp`, `exp2`, `expm1`, `ln`, `log2`, `log1p`,
+`sin`, `cos`, `tanh`, `erf`, `pow`, `sigmoid`, `log_sigmoid`,
+`softplus`, `silu`, and `gelu` in double-double arithmetic (an
+unevaluated `(hi, lo)` pair, about a 106-bit significand) using
+error-free transformations. Constants such as `ln2` and `π` are
+computed at runtime from series. No host `libm` is called. `sqrt_f32`
+/ `sqrt_f64` are the IEEE-mandated hardware square root.
+
+`sin` / `cos` argument reduction is two-path: Cody–Waite double-double
+for `|x| <= 2^20`, and Payne–Hanek big-integer reduction otherwise,
+including when the fast path's cancellation guard fires. The two
+paths are tested bit-identical against each other (the fast-path
+suite in `bem-elem`, on the order of 100,000 + 70,000 inputs in
+`ARCHITECTURE.md`). The Python mirror uses the big-integer reduction
+only; its outputs still match the Rust results.
+
+`pow` is binary exponentiation in double-double for integer
+exponents and `exp(y * ln x)` otherwise, with the IEEE/C99 special
+cases called out in `ARCHITECTURE.md` (`0^0 = 1`, `1^NaN = 1`,
+signed zeros, odd-integer signs).
+
+Activation thresholds are fixed constants (from `ARCHITECTURE.md`
+and the v0.2.0 notes):
+
+- `log1p`: 20-term series for `|x| < 1/16`, otherwise `ln(1+x)` in
+  double-double. `log1p(-0) = -0`, `log1p(-1) = -inf`, `x < -1` is
+  NaN.
+- `sigmoid`: `1/(1+exp(-x))` for `x >= 0`, `exp(x)/(1+exp(x))`
+  otherwise. Saturates to `1` at `+40` and to `+0` at `-750`.
+- `softplus`: `x + log1p(exp(-x))` for `0 < x < 40`,
+  `log1p(exp(x))` for `x <= 0`, and exactly `x` for `x >= 40`.
+- `log_sigmoid(x) = -softplus(-x)`.
+- `silu(x) = x * sigmoid(x)`, signed zero preserved, `-inf` maps to
+  `-0`.
+- `gelu` is `0.5 * x * (1 + erf(x / sqrt(2)))`, the error-function
+  form. `x >= 10` is exactly `x`. `x <= -50` (and `-inf`) is `-0`.
+
+`log1p` and the scalar activations preserve an f32 NaN payload, then
+return one cast of the f64 result (`as f32`). The other elementary
+f32 functions (`exp`, `sin`, and the rest of that list) evaluate in
+double-double and round with the midpoint / step-to-neighbour method
+in `crates/bem-elem/src/dd.rs` (`to_f32`), which avoids rounding twice
+via `(hi + lo) as f32`. That helper is crate-private. A NaN input is
+returned as that same payload. There is no separately rounded f32
+power series. `bem exhaustive` compares each f32 function with
+`(f64 function)(x as f64) as f32`.
+
+Rust f64 batch functions (`exp_f64_batch`, `ln_f64_batch`,
+`sin_f64_batch`, `cos_f64_batch`, `erf_f64_batch`) write
+`out[i] = f(inputs[i])` and panic if the lengths differ. They are
+bit-identical to the scalar calls. `exp` / `ln` interleave four
+evaluations (AVX-512 kernels when that target feature is on).
+`sin` / `cos` use an AVX-512 kernel or a scalar loop. `erf` interleaves
+on FMA targets and uses a scalar loop otherwise
+(`crates/bem-elem/src/erf.rs`).
+
+### logsumexp, softmax, log_softmax
+
+Implemented in `bem-elem` (`softmax.rs`) and mirrored in
+`python/bem_py/reference.py`. One contiguous slice per call. The
+maximum is an index-order fold (`v > m`). Shifted exponentials are
+summed in double-double on the same 64-leaf / 4-lane / adjacent-pair
+tree (not `sum_f64`). Each f64 result is one `hi + lo` rounding. f32
+promotes with `f64::from`, runs that kernel, and casts once, except
+that the first f32 NaN payload is preserved.
+
+`logsumexp` is `m + ln(sum)`. An element equal to the max contributes
+exact `1`. When the sum is the exact pair `(1, 0)`, `ln` is skipped.
+`softmax` divides each shifted exponential by that sum.
+`log_softmax` subtracts the unrounded double-double log-sum-exp, not
+the already-rounded f64 `logsumexp`. `out` may alias the input. A
+length mismatch panics in Rust.
+
+From the v0.3.0 release notes:
+
+| Input | `logsumexp` | `softmax` | `log_softmax` |
+|---|---|---|---|
+| empty | `-inf` | no stores | no stores |
+| any NaN | first NaN payload | that payload in every output | that payload in every output |
+| any `+inf`, no NaN | `+inf` | `1/k` on each `+inf`, `+0` elsewhere | `-inf` on finite inputs, canonical NaN on non-finite |
+| all `-inf` | `-inf` | canonical NaN | canonical NaN |
+
+NaN wins over `+inf`. `k` is the number of `+inf` values, and `1/k`
+is one f64 division of that count. A NaN the kernel manufactures (not
+copied from the input) is the quiet payload `0x7ff8000000000000`
+(f64) / `0x7fc00000` (f32).
+
+C: `bem_logsumexp_*` returns the value (NaN on a null pointer with
+`n > 0`, `-inf` for `n == 0`). `bem_softmax_*` and
+`bem_log_softmax_*` return `0` or `1` and leave `out` untouched on
+failure. `n == 0` succeeds without dereferencing.
+
+`bem eval` and `bem exhaustive` do not accept these slice functions.
+The fingerprint and the golden-vector tests do.
+
+## Accuracy
+
+Quoted from `ARCHITECTURE.md`:
+
+> DD's ~106-bit significand makes f32 results correctly rounded except
+> when the true value lies within ~2⁻¹⁰⁰ (relative) of a rounding
+> midpoint; f64 results are likewise correctly rounded in all tested
+> cases (see golden vectors). This is the standard engineering
+> trade-off vs full CORE-MATH/rlibm table proofs; the exhaustive-sweep
+> CLI (`bem exhaustive`) exists to hunt for counterexamples over the
+> whole f32 domain.
+
+`exp_f64`'s own rustdoc (and the v0.1.0 notes, which point at it):
+correctly rounded except for inputs whose true result lies within
+~2^-85 relative of a rounding midpoint (degree-4 truncation on the
+ln2/16384 grid dominates the error).
+
+v0.1.0 known limitations, still the stated accuracy contract for the
+original kernels:
+
+- Results are accurate to a few double-double ulps. Golden-vector and
+  sweep corpora show no deviation from correctly-rounded values.
+- For subnormal products or error terms, the Dekker and FMA forms of
+  `two_prod` can differ by at most one subnormal ulp in the error
+  term (including the sign of zero). Production series ranges do not
+  reach that case with normal products. Pinned by
+  `crates/bem-elem/src/dd_parity_tests.rs`.
+
+v0.2.0, for the activations: the same double-double contract, with
+golden vectors showing no deviation from the correctly-rounded values
+they record. The negative-GELU tail rounds subnormal results to an
+integer multiple of `2^-1074`.
+
+The cross-language claim is separate from correct rounding: Rust and
+the pure-Python mirror are required to match at 0 ULP. Host `libm`
+may disagree; sampled disagreements in the published sweeps are at
+most 1 ULP and were adjudicated in BEM's favour against mpmath. See
+the verification figures below. Those figures are the ones recorded
+in `README.md` and `docs/RELEASE_NOTES_v0.3.0.md`. This documentation
+change did not re-run them.
+
+## Known limitations
+
+Current list from `docs/RELEASE_NOTES_v0.3.0.md`, plus limits that
+earlier notes state and v0.3.0 does not withdraw.
+
+From v0.3.0:
+
+- No axis or batched 2-D form. Each slice call is one contiguous slice.
+- No tanh-approximation GELU, and no `sinh` / `cosh` / inverse trig.
+  GELU remains the error-function form from v0.2.0.
+- Scalar activations stay scalar. `log1p`, `sigmoid`, `log_sigmoid`,
+  `softplus`, `silu`, and `gelu` have no `*_buf` exports.
+- f32 slice kernels and the v0.2.0 activations are one cast of f64.
+  The v0.3.0 notes: "That double-rounding route is what the golden
+  vectors check. It is not a separately rounded f32 series."
+  `exp` / `sin` / the other original f32 elementaries use the
+  midpoint method in `dd.rs` instead (see above).
+- 80-digit golden inputs stay inside about 140 nats of spread. Wider
+  spreads are covered by unit tests and the differential suite, not
+  by the golden files.
+- `bem eval` and `bem exhaustive` do not accept the slice functions.
+- Toolchain pin: `rust-version = "1.99"`. The v0.3.0 notes were
+  checked with rustc 1.99.1.
+- Benchmark ratios in the v0.1.0 notes were measured on an AMD Ryzen
+  9 9950X and were not re-measured for v0.3.0. The `erf` baseline in
+  that snapshot is an Abramowitz–Stegun polynomial, because Rust
+  `std` has no `erf`.
+
+From v0.1.0, still stated there:
+
+- Double-double evaluation costs more than host `libm`. AVX-512 batch
+  kernels are the fast path on those targets. On targets without
+  AVX-512 the batch APIs fall back to interleaved or scalar loops.
+- The full `sin_f32` sweep of all `2^32` patterns was not run to
+  completion for that release (stride 257 was clean). README records
+  `exp_f32`, `erf_f32`, and `tanh_f32` full sweeps at 0 f64-route
+  mismatches.
+
+There is no general BLAS: the linear-algebra surface is sum, dot,
+GEMV, and GEMM.
+
+## Verification status recorded for 0.3.0
+
+- Golden vectors versus mpmath at 80 digits: 0 mismatches
+  (`cargo test -p bem-elem --test vectors` and `--test softmax_vectors`).
+- Differential, Rust versus `python/bem_py/reference.py`: 4,918
+  checks, max ULP = 0 (`PYTHONPATH=python python tests/differential/run_differential.py`).
+- Chained drift: 10,000-step Lorenz bit-identical at steps
+  1000/5000/10000 in Rust and Python; STFT-chain SHA-256 identical
+  (`tests/differential/chained_drift.py`,
+  `crates/bem-core/tests/lorenz.rs`).
+- README exhaustive f32 sweeps: `exp_f32` 0 f64-route mismatches
+  (23,280 host-libm disagreements, max 1 ULP); `erf_f32` 0 mismatches
+  (no host `std` erf); `tanh_f32` 0 mismatches against both f64
+  routes, with 4,289,534 Windows-`tanhf` disagreements;
+  `sin_f32` at stride 257 (16.7M patterns) 0 mismatches.
+- Fingerprint manifest at v0.3.0: 58 lines, 4,517 bytes, SHA-256
+  `0a848b14f3b3a87091c4bed86ceabc6edf05b6691befcefa8e2da4658703d498`
+  (`CHANGELOG.md`). CI's `verify-parity` job requires that file to be
+  byte-identical across Linux x86_64, Linux x86_64 `target-cpu=native`,
+  macOS aarch64, and Windows x86_64.
+
+Regenerate golden vectors with `python tests/differential/generate_vectors.py`
+(needs mpmath) only when the algorithm intentionally changes. Do not
+hand-edit expected bits.
+
+## Rust API
+
+### bem-core
+
+```rust
+pub enum ReductionMode {
+    StrictSep,
+    StrictFma,
+}
+
+impl ReductionMode {
+    pub fn mul_add_f32(self, a: f32, b: f32, c: f32) -> f32;
+    pub fn mul_add_f64(self, a: f64, b: f64, c: f64) -> f64;
+}
+
+pub fn mul_add_sep_f32(a: f32, b: f32, c: f32) -> f32;
+pub fn mul_add_sep_f64(a: f64, b: f64, c: f64) -> f64;
+pub fn mul_add_fused_f32(a: f32, b: f32, c: f32) -> f32;
+pub fn mul_add_fused_f64(a: f64, b: f64, c: f64) -> f64;
+
+pub fn sum_f32(values: &[f32], mode: ReductionMode) -> f32;
+pub fn sum_f64(values: &[f64], mode: ReductionMode) -> f64;
+pub fn dot_product_f32(a: &[f32], b: &[f32], mode: ReductionMode) -> f32;
+pub fn dot_product_f64(a: &[f64], b: &[f64], mode: ReductionMode) -> f64;
+pub fn dot_product_f32_parallel(a: &[f32], b: &[f32], mode: ReductionMode, threads: usize) -> f32;
+pub fn dot_product_f64_parallel(a: &[f64], b: &[f64], mode: ReductionMode, threads: usize) -> f64;
+
+pub fn gemv_f32(a: &[f32], x: &[f32], rows: usize, cols: usize) -> Vec<f32>;
+pub fn gemv_f64(a: &[f64], x: &[f64], rows: usize, cols: usize) -> Vec<f64>;
+pub fn gemv_f32_mode(a: &[f32], x: &[f32], rows: usize, cols: usize, mode: ReductionMode) -> Vec<f32>;
+pub fn gemv_f64_mode(a: &[f64], x: &[f64], rows: usize, cols: usize, mode: ReductionMode) -> Vec<f64>;
+pub fn gemm_f32(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32>;
+pub fn gemm_f64(a: &[f64], b: &[f64], m: usize, k: usize, n: usize) -> Vec<f64>;
+pub fn gemm_f32_mode(a: &[f32], b: &[f32], m: usize, k: usize, n: usize, mode: ReductionMode) -> Vec<f32>;
+pub fn gemm_f64_mode(a: &[f64], b: &[f64], m: usize, k: usize, n: usize, mode: ReductionMode) -> Vec<f64>;
+```
+
+`gemv_f32`, `gemv_f64`, `gemm_f32`, and `gemm_f64` call the `_mode`
+variant with `ReductionMode::StrictSep`.
+
+Layer pattern from `README.md` and
+`crates/bem-elem/examples/deterministic_layer.rs`:
+
+```rust
+use bem_core::{dot_product_f32, ReductionMode};
+use bem_elem::tanh_f32;
+
+pub fn deterministic_layer(weights: &[f32], input: &[f32], bias: f32) -> f32 {
+    let acc = dot_product_f32(weights, input, ReductionMode::StrictSep);
+    tanh_f32(acc + bias)
+}
+```
+
+GEMM, from the same shapes the C example uses (`2x3` times `3x2`):
+
+```rust
+use bem_core::{gemm_f32, gemm_f32_mode, ReductionMode};
+
+let a = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0];
+let b = [7.0f32, 8.0, 9.0, 10.0, 11.0, 12.0];
+let strict_sep = gemm_f32(&a, &b, 2, 3, 2);
+let strict_fma = gemm_f32_mode(&a, &b, 2, 3, 2, ReductionMode::StrictFma);
+```
+
+`examples/c/basic_bem.c` records the StrictSep cells as bits
+`0x42680000`, `0x42800000`, `0x430b0000`, `0x431a0000` (58, 64, 139,
+154).
+
+### bem-elem
+
+Unary functions, each with an `_f32` and an `_f64` form
+(`pub fn <name>_f32(x: f32) -> f32` and `pub fn <name>_f64(x: f64) -> f64`):
+
+`exp`, `exp2`, `expm1`, `ln`, `log2`, `log1p`, `sin`, `cos`, `tanh`,
+`erf`, `sqrt`, `sigmoid`, `log_sigmoid`, `softplus`, `silu`, `gelu`.
+
+```rust
+pub fn pow_f32(x: f32, y: f32) -> f32;
+pub fn pow_f64(x: f64, y: f64) -> f64;
+pub fn sin_cos_f64(x: f64) -> (f64, f64);
+
+pub fn logsumexp_f32(x: &[f32]) -> f32;
+pub fn logsumexp_f64(x: &[f64]) -> f64;
+pub fn softmax_f32(x: &[f32], out: &mut [f32]);
+pub fn softmax_f64(x: &[f64], out: &mut [f64]);
+pub fn log_softmax_f32(x: &[f32], out: &mut [f32]);
+pub fn log_softmax_f64(x: &[f64], out: &mut [f64]);
+
+pub fn exp_f64_batch(inputs: &[f64], out: &mut [f64]);
+pub fn ln_f64_batch(inputs: &[f64], out: &mut [f64]);
+pub fn erf_f64_batch(inputs: &[f64], out: &mut [f64]);
+pub fn sin_f64_batch(inputs: &[f64], out: &mut [f64]);
+pub fn cos_f64_batch(inputs: &[f64], out: &mut [f64]);
+```
+
+Slice example from `docs/RELEASE_NOTES_v0.3.0.md`:
+
+```rust
+use bem_elem::{log_softmax_f32, logsumexp_f32, softmax_f32};
+
+pub fn stable_logits(x: &[f32]) -> (f32, Vec<f32>, Vec<f32>) {
+    let mut probs = vec![0.0; x.len()];
+    let mut log_probs = vec![0.0; x.len()];
+    softmax_f32(x, &mut probs);
+    log_softmax_f32(x, &mut log_probs);
+    (logsumexp_f32(x), probs, log_probs)
+}
+```
+
+### bem-audit
+
+```rust
+pub fn version() -> u32; // currently 1
+pub fn analyze_python(source: &str) -> Vec<Finding>;
+
+pub enum FindingKind {
+    HostLibmCall,          // as_str: "HOST_LIBM"
+    HostPow,               // "HOST_POW"
+    LibmActivation,        // "LIBM_ACTIVATION"
+    UnspecifiedReduction,  // "UNSPECIFIED_REDUCTION"
+    ImplicitFmaCandidate,  // "IMPLICIT_FMA"
+}
+
+pub struct Finding {
+    pub line: usize,
+    pub column: usize,
+    pub kind: FindingKind,
+    pub snippet: String,
+    pub message: String,
+}
+```
+
+The scanner is a line-oriented heuristic with no Python parser.
+Findings are advisory. It flags host-libm calls (`np.exp`, `math.sin`,
+`torch.tanh`, and the other spellings in `crates/bem-audit/src/lib.rs`),
+`**` / `.pow(`, activations routed through libm (including `softmax`,
+`log_softmax`, `logsumexp`), unspecified-order reductions (`sum`,
+`mean`, `matmul`, `@`), and `a * b + c`-shaped assignments.
+`bem_py.softmax_*` call sites are not flagged.
+
+## C API
+
+`bem_abi_version()` returns `uint32_t` `1` (`major*10000 + minor*100 + patch`).
+
+Buffer contract from `bem.h`: inputs are contiguous and naturally
+aligned; bem borrows them and does not free them. Float-returning
+functions report a null pointer with a non-zero length, or an unknown
+mode, as NaN. `bem_gemm_*`, `bem_gemv_*`, `bem_softmax_*`, and
+`bem_log_softmax_*` return `BEM_OK` (0) or `BEM_ERR_INVALID` (1) and
+leave `out` untouched on failure. Functions are pure; concurrent calls
+on disjoint buffers are safe.
+
+```c
+float  bem_dot_f32(const float *a, const float *b, size_t len, uint32_t mode);
+double bem_dot_f64(const double *a, const double *b, size_t len, uint32_t mode);
+float  bem_sum_f32(const float *ptr, size_t len, uint32_t mode);
+double bem_sum_f64(const double *ptr, size_t len, uint32_t mode);
+float  bem_deterministic_layer_f32(const float *weights, const float *inputs,
+                                   size_t len, float bias);
+float  bem_mul_add_sep_f32(float a, float b, float c);
+float  bem_mul_add_fused_f32(float a, float b, float c);
+
+int32_t bem_gemm_f32(const float *a, const float *b, size_t m, size_t k,
+                     size_t n, uint32_t mode, float *out);
+int32_t bem_gemm_f64(const double *a, const double *b, size_t m, size_t k,
+                     size_t n, uint32_t mode, double *out);
+int32_t bem_gemv_f32(const float *a, const float *x, size_t rows, size_t cols,
+                     uint32_t mode, float *out);
+int32_t bem_gemv_f64(const double *a, const double *x, size_t rows, size_t cols,
+                     uint32_t mode, double *out);
+```
+
+Scalar pairs `bem_<name>_f32(float)` / `bem_<name>_f64(double)` for
+`exp`, `exp2`, `expm1`, `ln`, `log2`, `sin`, `cos`, `tanh`, `erf`,
+`sqrt`, `log1p`, `sigmoid`, `log_sigmoid`, `softplus`, `silu`, `gelu`.
+`bem_pow_f32(float x, float y)` and `bem_pow_f64(double x, double y)`.
+
+```c
+float  bem_logsumexp_f32(const float *x, size_t n);
+double bem_logsumexp_f64(const double *x, size_t n);
+int32_t bem_softmax_f32(const float *x, float *out, size_t n);
+int32_t bem_softmax_f64(const double *x, double *out, size_t n);
+int32_t bem_log_softmax_f32(const float *x, float *out, size_t n);
+int32_t bem_log_softmax_f64(const double *x, double *out, size_t n);
+```
+
+In-place buffers (`void`, null accepted only when `len == 0`). The
+f32 five and `bem_tanh_f64_buf` loop the scalar function. `bem_exp_f64_buf`,
+`bem_ln_f64_buf`, `bem_sin_f64_buf`, `bem_cos_f64_buf`, and
+`bem_erf_f64_buf` call the Rust batch kernels:
+
+```c
+void bem_exp_f32_buf(float *ptr, size_t len);
+void bem_tanh_f32_buf(float *ptr, size_t len);
+void bem_sin_f32_buf(float *ptr, size_t len);
+void bem_cos_f32_buf(float *ptr, size_t len);
+void bem_ln_f32_buf(float *ptr, size_t len);
+void bem_exp_f64_buf(double *ptr, size_t len);
+void bem_tanh_f64_buf(double *ptr, size_t len);
+void bem_sin_f64_buf(double *ptr, size_t len);
+void bem_cos_f64_buf(double *ptr, size_t len);
+void bem_ln_f64_buf(double *ptr, size_t len);
+void bem_erf_f64_buf(double *ptr, size_t len);
+```
+
+Adapted from `examples/c/basic_bem.c` and the v0.3.0 notes:
+
+```c
+#include "bem.h"
+
+float acc = bem_dot_f32(weights, inputs, len, BEM_MODE_STRICT_SEP);
+float y = bem_tanh_f32(acc + bias);
+
+int32_t status = bem_gemm_f32(a, b, m, k, n, BEM_MODE_STRICT_SEP, out);
+double lse = bem_logsumexp_f64(logits, n);
+status = bem_softmax_f64(logits, probs, n);
+```
+
+Recorded scalar bits in that C example: `bem_sin_f32(1.0f)` is
+`0x3f576aa4`, `bem_exp_f32(1.0f)` is `0x402df854`,
+`bem_tanh_f32(0.5f)` is `0x3eec9a9f`.
+
+## Python API (`bem_py`)
+
+Everything in `__all__`. Scalar functions return a Python `float`
+(IEEE-754 binary64). Pass `float32` arrays when the f32 kernel is
+required; `to_bits_f32` re-quantizes to f32 before reporting bits.
+
+Reductions:
+
+```python
+bem_py.dot_f32(a, b, mode="sep")   # mode: "sep"/"StrictSep"/0 or "fma"/"StrictFma"/1
+bem_py.dot_f64(a, b, mode="sep")
+bem_py.sum_f32(values, mode="sep")
+bem_py.sum_f64(values, mode="sep")
+bem_py.mul_add_sep_f32(a, b, c)
+bem_py.mul_add_fused_f32(a, b, c)
+bem_py.deterministic_layer(weights, inputs, bias=0.0)
+bem_py.rust_reference_bits(weights, inputs, bias=0.0)  # u32 bits of the layer
+```
+
+`deterministic_layer` is
+`tanh_f32(dot_StrictSep(weights, inputs) + bias)` inside the Rust
+kernel.
+
+Unary pairs `bem_py.<name>_f32(x)` / `bem_py.<name>_f64(x)` for the
+same names as the C scalars: `exp`, `exp2`, `expm1`, `ln`, `log2`,
+`sin`, `cos`, `tanh`, `erf`, `sqrt`, `log1p`, `sigmoid`,
+`log_sigmoid`, `softplus`, `silu`, `gelu`. Plus `pow_f32(x, y)` and
+`pow_f64(x, y)`.
+
+Slice functions. `softmax_*` and `log_softmax_*` allocate a new
+buffer when `out` is omitted, matching the input kind (NumPy, or an
+`array` for plain sequences). A Torch input allocates a NumPy array
+unless `out` is a contiguous Torch tensor.
+
+```python
+bem_py.logsumexp_f32(x)
+bem_py.logsumexp_f64(x)
+bem_py.softmax_f32(x, out=None)
+bem_py.softmax_f64(x, out=None)
+bem_py.log_softmax_f32(x, out=None)
+bem_py.log_softmax_f64(x, out=None)
+```
+
+Bits, library, shadow check:
+
+```python
+bem_py.to_bits_f32(x)      # little-endian f32 bit pattern as int
+bem_py.to_bits_f64(x)
+bem_py.from_bits_f32(bits)
+bem_py.from_bits_f64(bits)
+bem_py.ulp_distance_f32(a, b)
+bem_py.abi_version()       # bem_abi_version(), currently 1
+bem_py.load_library(path=None)
+
+bem_py.shadow_check(fn=None, *, tolerance_ulp=0)
+```
+
+`shadow_check` wraps `fn(weights, inputs, bias=...)` and raises
+`AssertionError` when the result differs from `deterministic_layer`
+by more than `tolerance_ulp` (default: bit-identical).
+
+From `README.md`:
+
+```python
+import numpy as np
+import bem_py
+
+rng = np.random.default_rng(42)
+weights = (rng.standard_normal(4096) * 0.01).astype(np.float32)
+inputs = rng.standard_normal(4096, dtype=np.float32)
+
+out = bem_py.deterministic_layer(weights, inputs, bias=0.125)
+assert bem_py.to_bits_f32(out) == bem_py.rust_reference_bits(weights, inputs, 0.125)
+
+logits = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+probs = bem_py.softmax_f32(logits)
+log_probs = bem_py.log_softmax_f32(logits)
+lse = bem_py.logsumexp_f32(logits)
+```
+
+`python/bem_py/reference.py` is the pure-Python double-double mirror
+the differential suite compares against. Production calls go through
+`bem_py`, which loads the Rust library. Import the mirror as
+`bem_py.reference` only when you are checking that oracle.
+
+## CLI (`bem`)
+
+Usage string from `crates/bem-cli/src/main.rs`:
+
+```text
+bem eval <fn> <values...>
+bem generate <seed> <count>
+bem ulp-diff <a.txt> <b.txt>
+bem audit <file.py>
+bem exhaustive [--fn tanh|exp|sin|erf|log1p|sigmoid|log_sigmoid|softplus|silu|gelu|all] [--threads n] [--stride s] [--sample-limit k]
+bem fingerprint [--out <path>]
+bem version
+```
+
+Exit codes: `2` on usage errors. `ulp-diff` and `audit` exit `1` when
+they find mismatches or findings. `exhaustive` exits `1` when any
+swept function has an f64-route mismatch (`mismatches_f64 > 0`).
+Host-`libm` disagreements are printed and do not by themselves fail
+the command. `eval`, `generate`, `fingerprint`, and `version` exit `0`
+on success.
+
+`bem version` prints `bem <version> (bem-core + bem-elem + bem-audit <audit version>), abi=1`.
+
+### eval
+
+`bem eval tanh_f32 0.5 -1.25` prints, per value, input bits, result
+bits, and the debug decimal. Accepted names are `exp`, `exp2`,
+`expm1`, `ln` (aliases `log_f32` and `log_f64` only, not a bare
+`log`), `log2`, `sin`, `cos`, `tanh`, `erf`, `sqrt`, `log1p`,
+`sigmoid`, `log_sigmoid`, `softplus`, `silu`, `gelu`, and `pow`.
+A `_f64` suffix selects f64. A bare name or a `_f32` suffix selects
+f32, except `pow`: bare `pow` and `pow_f64` are f64, and `pow_f32`
+is f32. `pow` consumes `(x, y)` pairs. A `0x` prefix is a raw bit
+pattern (8 hex digits for f32, 16 for f64); any other token is parsed
+as a decimal.
+
+### generate, ulp-diff, audit
+
+`generate <seed> <count>` prints `count` finite f32 hex patterns from
+an xorshift64* generator.
+
+`ulp-diff` compares two files of hex bit patterns (8 digits for f32,
+16 for f64), one value per line, `#` comments and blank lines
+skipped. It prints each non-zero line and a summary
+`max_ulp=` / `mismatches=`.
+
+`audit <file.py>` runs `bem_audit::analyze_python` and prints
+`path:line:column: KIND message`.
+
+### exhaustive
+
+Default function is `tanh`. `--fn all` expands to `tanh`, `exp`,
+`sin`, `erf`, `log1p`, `sigmoid`, `log_sigmoid`, `softplus`, `silu`,
+`gelu` (`crates/bem-cli/src/sweep_fns.rs`). `--threads` defaults to
+available parallelism, `--stride` defaults to `1` (every pattern),
+`--sample-limit` defaults to `16` mismatch samples. The legacy
+positional form still works: `bem exhaustive tanh_f32 4`.
+
+The primary oracle is `(bem-elem f64 function)(x as f64) as f32`.
+A second column is host `std` f32 where `std` has that function
+(`erf` and the activations report no host oracle; `log1p` uses
+`ln_1p`). A full `sin` sweep is long; CI uses a stride
+(`--fn all --stride 65537` in `.github/workflows/ci.yml`).
+
+```sh
+cargo run --release -p bem-cli -- exhaustive --fn exp --threads 32
+cargo run --release -p bem-cli -- exhaustive --fn sin --stride 257 --sample-limit 4
+cargo run --release -p bem-cli -- audit python/examples/deterministic_layer.py
+```
+
+### fingerprint
+
+```sh
+cargo run --release -p bem-cli -- fingerprint --out fingerprint.txt
+```
+
+Writes a canonical LF-only manifest of SHA-256 digests over
+deterministic `bem-core`, `bem-elem`, and chained-drift workloads.
+No timestamps, paths, or hostnames. v0.3.0 appends six lines after
+`gelu_f32` for `logsumexp`, `softmax`, and `log_softmax` (`_f64` then
+`_f32`). Debug, `--release`, and `-C target-cpu=native` builds are
+required to match.
+
+## Benchmarks
+
+`bem-bench` (not published) times bem-core and bem-elem against `std`
+baselines: dots, fixed-tree reductions, GEMV/GEMM, elementwise
+transcendentals. Default is 3 warmup rounds and 21 samples, median
+ns/op. Always run `--release`.
+
+```sh
+cargo run --release -p bem-bench
+cargo run --release -p bem-bench -- --filter gemm --format csv
+cargo run --release -p bem-bench -- --iters 51 --warmup 5
+```
+
+`--format` is `table` or `csv`.
+
+## Repository map
+
+| Path | Role |
+|---|---|
+| `crates/bem-core` | FMA, sum, dot, GEMV, GEMM |
+| `crates/bem-elem` | Double-double transcendentals, activations, slice kernels |
+| `crates/bem-ffi` | C ABI cdylib `bem` and header `include/bem.h` |
+| `crates/bem-audit` | Python-source heuristic scanner |
+| `crates/bem-cli` | `bem` binary |
+| `crates/bem-bench` | Unpublished overhead benchmarks |
+| `python/bem_py` | ctypes bridge and `reference.py` oracle |
+| `examples/c`, `examples/cpp`, `examples/python` | Compilable callers |
+| `tests/vectors` | mpmath golden vectors |
+| `tests/differential` | Cross-language and chained-drift suites |
+| `docs/FFI_INTEGRATION.md` | Linking and error-handling guide |
+| `docs/RELEASE_NOTES_v0.3.0.md` | Current release notes |
+| `ARCHITECTURE.md` | As-built design |
+| `CHANGELOG.md` | Version history |
+| `llms.txt` | Short index in the llms.txt format |
+
+Further reading, as raw text:
+`https://raw.githubusercontent.com/anilozdev/bem/main/README.md`
+and the other paths linked from
+`https://github.com/anilozdev/bem/blob/main/llms.txt`.

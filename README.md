@@ -22,6 +22,12 @@ v0.2.0 notes:
 v0.1.0 notes:
 [`docs/RELEASE_NOTES_v0.1.0.md`](docs/RELEASE_NOTES_v0.1.0.md).
 
+For AI assistants:
+[`llms.txt`](https://github.com/anilozdev/bem/blob/main/llms.txt) is a
+curated index ([llms.txt](https://llmstxt.org/) proposal) and
+[`llms-full.txt`](https://github.com/anilozdev/bem/blob/main/llms-full.txt)
+is a self-contained overview of install, contracts, and public APIs.
+
 ## Why
 
 Python prototyping and Rust production code that look mathematically
