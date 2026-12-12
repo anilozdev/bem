@@ -5,6 +5,13 @@ on:
   pull_request:
 
 jobs:
+  llms-txt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: verify llms.txt in-repo links
+        run: python3 scripts/check_llms_txt.py
+
   fmt-clippy:
     runs-on: ubuntu-latest
     steps:

@@ -8,6 +8,15 @@ The workspace version is declared in `Cargo.toml` (`workspace.package.version = 
 
 ## [Unreleased]
 
+### Documentation
+
+- Add `llms.txt` and `llms-full.txt` at the repository root, following
+  the [llms.txt](https://llmstxt.org/) proposal, and link them from
+  the README. `scripts/check_llms_txt.py` checks that in-repo links in
+  `llms.txt` name files that exist; CI runs it. The files are not
+  packaged into the crates or the Python wheel. No output bits change
+  and the version is unchanged.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added

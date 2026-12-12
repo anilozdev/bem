@@ -1,0 +1,85 @@
+# BitExact-Math (BEM)
+
+> BitExact-Math (BEM) is a zero-dependency, `std`-only library of deterministic, bit-exact, cross-platform reproducible IEEE-754 math for Rust, C, and Python. The same inputs produce the same `to_bits()` patterns across those languages, compilers, optimisation levels, and CPU architectures. It removes implicit FMA contraction, reduction-order differences, platform `libm` transcendentals, and intermediate-precision or tie-breaking differences, so reproducible ML inference and training, cross-platform consensus, and bit-level audits can compare or hash outputs directly.
+
+Version 0.3.0 (`workspace.package.version` in `Cargo.toml`, matched by `python/pyproject.toml`). License: MIT (`LICENSE`). Crates on crates.io: `bem-core`, `bem-elem`, `bem-ffi`, `bem-audit`, `bem-cli`. The Python package on PyPI is `bitexact-math`, imported as `bem_py`. `bem-bench` is repository-only (`publish = false`). Plain text of any file below is `https://raw.githubusercontent.com/anilozdev/bem/main/<path>`.
+
+### When to use / when not to use
+
+Use BEM when Rust, C, and Python must agree at the bit level on dots, sums, GEMV, GEMM, elementary functions, scalar activations, or slice `logsumexp` / `softmax` / `log_softmax`; when an audit or consensus step hashes those bits; or when the FMA contract and the reduction order must be explicit and independent of thread count, SIMD width, and alignment.
+
+Skip BEM when the missing pieces below are required, or when platform `libm` / vendor BLAS throughput matters more than bit identity. Double-double evaluation is slower than host `libm`; `bem-bench` measures that overhead. There is no sinh, cosh, or inverse trig, no tanh-approximation GELU, no axis or batched 2-D softmax, and no BLAS beyond dot, sum, GEMV, and GEMM. `bem eval` and `bem exhaustive` do not accept the slice functions. f32 activations and slice kernels are one cast of the f64 result, not a separately rounded f32 series.
+
+### Supported functions and APIs
+
+Names below are the ones exported by `bem-core`, `bem-elem`, `crates/bem-ffi/include/bem.h`, and `python/bem_py/__init__.py` at version 0.3.0. Each elementary and activation name exists as `_f32` and `_f64` unless noted.
+
+- **FMA contract.** `ReductionMode::StrictSep` (`round(round(a*b)+c)`) and `ReductionMode::StrictFma` (`mul_add`, one rounding). Rust: `mul_add_sep_f32`, `mul_add_sep_f64`, `mul_add_fused_f32`, `mul_add_fused_f64`, and `ReductionMode::mul_add_f32` / `mul_add_f64`. C: `bem_mul_add_sep_f32`, `bem_mul_add_fused_f32`, mode ids `BEM_MODE_STRICT_SEP` (0) and `BEM_MODE_STRICT_FMA` (1). Python: `mul_add_sep_f32`, `mul_add_fused_f32`; reduction `mode` is `"sep"` / `"StrictSep"` / `0` or `"fma"` / `"StrictFma"` / `1`.
+- **Reductions.** Rust: `sum_f32`, `sum_f64`, `dot_product_f32`, `dot_product_f64`, `dot_product_f32_parallel`, `dot_product_f64_parallel`. C: `bem_sum_f32`, `bem_sum_f64`, `bem_dot_f32`, `bem_dot_f64`. Python: `sum_f32`, `sum_f64`, `dot_f32`, `dot_f64`. Sums accumulate each value as a multiply-by-one under the chosen mode. Topology: 64-element leaves, 4 lanes `(l0+l1)+(l2+l3)`, adjacent-pair tree.
+- **GEMV / GEMM.** Rust: `gemv_f32`, `gemv_f64`, `gemv_f32_mode`, `gemv_f64_mode`, `gemm_f32`, `gemm_f64`, `gemm_f32_mode`, `gemm_f64_mode` (row-major; the unsuffixed functions use `StrictSep`). C: `bem_gemv_f32`, `bem_gemv_f64`, `bem_gemm_f32`, `bem_gemm_f64` (status `BEM_OK` / `BEM_ERR_INVALID`). Python has no `gemm`/`gemv` wrapper; `examples/python/numpy_zero_copy.py` calls `bem_gemm_f32` through `ctypes`.
+- **Elementary.** `exp`, `exp2`, `expm1`, `ln`, `log2`, `log1p`, `sin`, `cos`, `tanh`, `erf`, `sqrt`, `pow`. Also Rust `sin_cos_f64`. `sqrt` is the IEEE hardware operation. C scalars are `bem_<name>_{f32,f64}`.
+- **Scalar activations.** `sigmoid`, `log_sigmoid`, `softplus`, `silu`, `gelu`. GELU is `0.5*x*(1+erf(x/sqrt(2)))`. No `*_buf` exports for these or for `log1p`.
+- **Slice kernels.** Rust: `logsumexp_f32`, `logsumexp_f64`, `softmax_f32`, `softmax_f64`, `log_softmax_f32`, `log_softmax_f64`. C: `bem_logsumexp_{f32,f64}` (returns the value), `bem_softmax_{f32,f64}` and `bem_log_softmax_{f32,f64}` (status codes). Python: the same names; softmax / log_softmax take an optional `out` buffer.
+- **Layer helper.** Rust example and C `bem_deterministic_layer_f32`: `tanh_f32(dot_StrictSep(weights, inputs) + bias)`. Python: `deterministic_layer`, `rust_reference_bits`, `shadow_check`.
+- **In-place C buffers.** `bem_{exp,tanh,sin,cos,ln}_f32_buf`, `bem_{exp,tanh,sin,cos,ln}_f64_buf`, `bem_erf_f64_buf`. Rust batch slices: `exp_f64_batch`, `ln_f64_batch`, `erf_f64_batch`, `sin_f64_batch`, `cos_f64_batch`.
+- **Bits and audit.** Python: `to_bits_f32`, `to_bits_f64`, `from_bits_f32`, `from_bits_f64`, `ulp_distance_f32`, `abi_version`, `load_library`. Rust audit: `bem_audit::analyze_python`. CLI: `bem eval`, `generate`, `ulp-diff`, `audit`, `exhaustive`, `fingerprint`, `version`.
+
+## Documentation
+
+- [README](https://github.com/anilozdev/bem/blob/main/README.md): install, contracts, usage, verification figures, fingerprint, exhaustive sweeps
+- [Full LLM overview](https://github.com/anilozdev/bem/blob/main/llms-full.txt): self-contained install, concepts, public APIs, examples, accuracy, limitations, CLI
+- [Architecture](https://github.com/anilozdev/bem/blob/main/ARCHITECTURE.md): as-built layers, FMA and reduction contracts, transcendental and softmax special cases
+- [FFI integration](https://github.com/anilozdev/bem/blob/main/docs/FFI_INTEGRATION.md): build, per-OS linking, buffer rules, status codes, activations, slice kernels
+- [C header](https://github.com/anilozdev/bem/blob/main/crates/bem-ffi/include/bem.h): hand-maintained C99/C++11 declarations for every `extern "C"` export
+- [Changelog](https://github.com/anilozdev/bem/blob/main/CHANGELOG.md): Keep a Changelog history; workspace version 0.3.0
+- [Release notes v0.3.0](https://github.com/anilozdev/bem/blob/main/docs/RELEASE_NOTES_v0.3.0.md): softmax family, verification summary, known limitations, fingerprint SHA-256
+
+## Examples
+
+- [Rust deterministic layer](https://github.com/anilozdev/bem/blob/main/crates/bem-elem/examples/deterministic_layer.rs): `dot_product_f32` + `tanh_f32`
+- [C99 basic example](https://github.com/anilozdev/bem/blob/main/examples/c/basic_bem.c): dot modes, GEMM, scalar elementary functions, recorded bit patterns
+- [C++ RAII demo](https://github.com/anilozdev/bem/blob/main/examples/cpp/bem_raii_demo.cpp): C++17 driver
+- [C++ header wrapper](https://github.com/anilozdev/bem/blob/main/examples/cpp/bem_raii.hpp): `FloatVector` over `bem.h`
+- [NumPy zero-copy](https://github.com/anilozdev/bem/blob/main/examples/python/numpy_zero_copy.py): `bem_py` dots and a raw `bem_gemm_f32` call
+- [PyTorch shadow check](https://github.com/anilozdev/bem/blob/main/examples/python/pytorch_shadow_verify.py): `deterministic_layer` and `@bem_py.shadow_check`
+- [Python layer script](https://github.com/anilozdev/bem/blob/main/python/examples/deterministic_layer.py): NumPy layer checked against `bem_py.reference`
+
+## Packages
+
+- [bem-core on docs.rs](https://docs.rs/bem-core): FMA contracts, sum, dot, GEMV, GEMM
+- [bem-elem on docs.rs](https://docs.rs/bem-elem): elementary functions, activations, logsumexp, softmax, log_softmax, f64 batch kernels
+- [bem-ffi on docs.rs](https://docs.rs/bem-ffi): C-ABI crate (`libbem` / `bem.dll`)
+- [bem-audit on docs.rs](https://docs.rs/bem-audit): `analyze_python`, `Finding`, `FindingKind`
+- [bem-cli on docs.rs](https://docs.rs/bem-cli): `bem` binary
+- [bitexact-math on PyPI](https://pypi.org/project/bitexact-math/): wheels; `import bem_py`
+- [bem-core on crates.io](https://crates.io/crates/bem-core): published core crate
+- [bem-elem on crates.io](https://crates.io/crates/bem-elem): published elementary crate
+- [bem-ffi on crates.io](https://crates.io/crates/bem-ffi): published C-ABI crate
+- [bem-audit on crates.io](https://crates.io/crates/bem-audit): published audit crate
+- [bem-cli on crates.io](https://crates.io/crates/bem-cli): published CLI crate
+
+## Optional
+
+Secondary material. Older release notes describe limits that later releases superseded (v0.2.0 predates slice softmax).
+
+- [AGENTS.md](https://github.com/anilozdev/bem/blob/main/AGENTS.md): invariants and commands for people changing the repository
+- [Original design](https://github.com/anilozdev/bem/blob/main/start-plan.md): pre-implementation design document
+- [Release notes v0.2.0](https://github.com/anilozdev/bem/blob/main/docs/RELEASE_NOTES_v0.2.0.md): log1p and scalar activations; some limitations are updated in v0.3.0
+- [Release notes v0.1.0](https://github.com/anilozdev/bem/blob/main/docs/RELEASE_NOTES_v0.1.0.md): initial kernels, accuracy bounds, benchmark snapshot
+- [Releasing](https://github.com/anilozdev/bem/blob/main/docs/RELEASING.md): version bump, tag, crates.io and PyPI publish checklist
+- [Contributing](https://github.com/anilozdev/bem/blob/main/CONTRIBUTING.md): development setup and review expectations
+- [Security policy](https://github.com/anilozdev/bem/blob/main/SECURITY.md): how to report vulnerabilities
+- [Code of conduct](https://github.com/anilozdev/bem/blob/main/CODE_OF_CONDUCT.md): Contributor Covenant
+- [License](https://github.com/anilozdev/bem/blob/main/LICENSE): MIT license text
+- [bem-core README](https://github.com/anilozdev/bem/blob/main/crates/bem-core/README.md): crate summary used on crates.io
+- [bem-elem README](https://github.com/anilozdev/bem/blob/main/crates/bem-elem/README.md): crate summary used on crates.io
+- [bem-ffi README](https://github.com/anilozdev/bem/blob/main/crates/bem-ffi/README.md): crate summary used on crates.io
+- [bem-audit README](https://github.com/anilozdev/bem/blob/main/crates/bem-audit/README.md): crate summary used on crates.io
+- [bem-cli README](https://github.com/anilozdev/bem/blob/main/crates/bem-cli/README.md): crate summary used on crates.io
+- [Python bridge](https://github.com/anilozdev/bem/blob/main/python/bem_py/__init__.py): ctypes wrappers and `__all__`
+- [Python reference oracle](https://github.com/anilozdev/bem/blob/main/python/bem_py/reference.py): pure-Python double-double mirror used by differential tests
+- [Differential suite](https://github.com/anilozdev/bem/blob/main/tests/differential/run_differential.py): Rust versus Python mirror, max ULP gate
+- [Chained drift](https://github.com/anilozdev/bem/blob/main/tests/differential/chained_drift.py): Lorenz steps and STFT-chain SHA-256
+- [CI workflow](https://github.com/anilozdev/bem/blob/main/.github/workflows/ci.yml): fmt, tests, fingerprint parity, this link check
+- [llms.txt link check](https://github.com/anilozdev/bem/blob/main/scripts/check_llms_txt.py): verifies in-repo links in this file resolve to paths that exist
+- [llms.txt proposal](https://llmstxt.org/): format this file follows
