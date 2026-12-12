@@ -18,7 +18,10 @@ use bem_core::{
     dot_product_f32, dot_product_f64, gemm_f32_mode, gemm_f64_mode, gemv_f32_mode, gemv_f64_mode,
     sum_f64, ReductionMode,
 };
-use bem_elem::exp2_f64;
+use bem_elem::{
+    exp2_f64, log_softmax_f32, log_softmax_f64, logsumexp_f32, logsumexp_f64, softmax_f32,
+    softmax_f64,
+};
 use std::process::ExitCode;
 
 /// Deterministic splitmix64 generator (integer-only, platform-stable).
@@ -240,7 +243,97 @@ pub(crate) fn generate_manifest() -> String {
     // Activations are appended after the historical manifest so every
     // pre-existing line stays a byte-identical prefix.
     crate::fingerprint_elem::append_activation_digests(&mut out);
+    // Slice reductions are appended after the activation lines. Seeds
+    // start at 0x50F7_0001 and are not used by the elementary digests.
+    append_softmax_digests(&mut out);
     out
+}
+
+fn append_softmax_digests(out: &mut String) {
+    // Lengths sit on the 64-element leaf boundaries. One generator per
+    // function; the f32 digest casts that same f64 draw.
+    let lengths = [63usize, 64, 65, 256, 257, 4097];
+    hash_scalar(
+        out,
+        "logsumexp",
+        0x50F7_0001,
+        &lengths,
+        logsumexp_f64,
+        logsumexp_f32,
+    );
+    hash_buffer(
+        out,
+        "softmax",
+        0x50F7_0002,
+        &lengths,
+        softmax_f64,
+        softmax_f32,
+    );
+    hash_buffer(
+        out,
+        "log_softmax",
+        0x50F7_0003,
+        &lengths,
+        log_softmax_f64,
+        log_softmax_f32,
+    );
+}
+
+fn slice_inputs(seed: u64, lengths: &[usize]) -> Vec<Vec<f64>> {
+    let mut gen = Gen::new(seed);
+    lengths.iter().map(|&n| gen.vec_f64(n, -4.0, 4.0)).collect()
+}
+
+fn hash_scalar(
+    out: &mut String,
+    name: &str,
+    seed: u64,
+    lengths: &[usize],
+    f64_fn: fn(&[f64]) -> f64,
+    f32_fn: fn(&[f32]) -> f32,
+) {
+    let inputs = slice_inputs(seed, lengths);
+    let mut h64 = DigestWriter::new();
+    for row in &inputs {
+        h64.add_f64(f64_fn(row));
+    }
+    push_line(out, &format!("{name}_f64"), &h64.finish());
+    let mut h32 = DigestWriter::new();
+    for row in &inputs {
+        let row32 = to_f32s(row);
+        h32.add_f32(f32_fn(&row32));
+    }
+    push_line(out, &format!("{name}_f32"), &h32.finish());
+}
+
+fn hash_buffer(
+    out: &mut String,
+    name: &str,
+    seed: u64,
+    lengths: &[usize],
+    f64_fn: fn(&[f64], &mut [f64]),
+    f32_fn: fn(&[f32], &mut [f32]),
+) {
+    let inputs = slice_inputs(seed, lengths);
+    let mut h64 = DigestWriter::new();
+    for row in &inputs {
+        let mut buf = vec![0.0; row.len()];
+        f64_fn(row, &mut buf);
+        for v in buf {
+            h64.add_f64(v);
+        }
+    }
+    push_line(out, &format!("{name}_f64"), &h64.finish());
+    let mut h32 = DigestWriter::new();
+    for row in &inputs {
+        let row32 = to_f32s(row);
+        let mut buf = vec![0.0; row32.len()];
+        f32_fn(&row32, &mut buf);
+        for v in buf {
+            h32.add_f32(v);
+        }
+    }
+    push_line(out, &format!("{name}_f32"), &h32.finish());
 }
 
 /// `bem fingerprint [--out <path>]` subcommand handler.
@@ -302,7 +395,25 @@ mod tests {
                 "digest for {key} must be lowercase hex: {digest}"
             );
         }
-        assert!(line_count >= 38, "expected >=38 keys, got {line_count}");
+        assert!(line_count >= 58, "expected >=58 keys, got {line_count}");
+        // The 52 lines that existed before slice reductions (through
+        // `gelu_f32`) stay a byte-identical prefix of this manifest.
+        let mut prefix = String::new();
+        for (i, line) in m1.lines().enumerate() {
+            if i == 52 {
+                break;
+            }
+            prefix.push_str(line);
+            prefix.push('\n');
+        }
+        assert_eq!(prefix.lines().count(), 52);
+        let mut hasher = crate::sha256::Sha256::new();
+        hasher.update(prefix.as_bytes());
+        assert_eq!(
+            hasher.finalize_hex(),
+            "fa79b69dbe5c273a6d6cf195417488c8d8b95a796aefd473016f2e55ff8c0353",
+            "existing fingerprint lines changed"
+        );
         for expected in [
             "dot_f32_strictsep=",
             "dot_f64_strictfma=",
@@ -323,6 +434,12 @@ mod tests {
             "sigmoid_f64=",
             "gelu_f32=",
             "silu_f64=",
+            "logsumexp_f64=",
+            "logsumexp_f32=",
+            "softmax_f64=",
+            "softmax_f32=",
+            "log_softmax_f64=",
+            "log_softmax_f32=",
         ] {
             assert!(m1.contains(expected), "missing key {expected}");
         }

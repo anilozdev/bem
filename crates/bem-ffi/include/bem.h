@@ -20,9 +20,9 @@
  *    pointers are then never dereferenced.
  *  - Float-returning functions report invalid arguments (NULL with
  *    non-zero length, unknown mode) by returning NaN.
- *  - bem_gemm_* / bem_gemv_* return BEM_OK (0) on success and
- *    BEM_ERR_INVALID (1) on invalid arguments, leaving `out`
- *    untouched on failure.
+ *  - bem_gemm_* / bem_gemv_* and bem_softmax_* / bem_log_softmax_*
+ *    return BEM_OK (0) on success and BEM_ERR_INVALID (1) on invalid
+ *    arguments, leaving `out` untouched on failure.
  *  - All functions are pure and thread-safe: concurrent calls with
  *    disjoint buffers are safe, and results are independent of the
  *    calling thread count, CPU SIMD width, and OS.
@@ -41,7 +41,8 @@ extern "C" {
 #define BEM_MODE_STRICT_SEP 0u /* round(a*b) then + c, separate rounding */
 #define BEM_MODE_STRICT_FMA 1u /* single-rounding fused multiply-add   */
 
-/* Status codes returned by bem_gemm_* / bem_gemv_*. */
+/* Status codes returned by bem_gemm_* / bem_gemv_* and by
+ * bem_softmax_* / bem_log_softmax_*. */
 #define BEM_OK 0
 #define BEM_ERR_INVALID 1
 
@@ -124,6 +125,26 @@ double bem_log_sigmoid_f64(double x);
 double bem_softplus_f64(double x);
 double bem_silu_f64(double x);
 double bem_gelu_f64(double x);
+
+/* ---- logsumexp / softmax / log_softmax ---------------------------- */
+/* Fixed 64-leaf reduction of shifted exponentials, accumulated in
+ * double-double and rounded once. f32 is one cast of that f64 result
+ * (an f32 NaN payload is preserved; a manufactured NaN is the quiet
+ * payload 0x7fc00000). logsumexp: NULL with n > 0 returns NaN; n == 0
+ * returns -inf and does not dereference. softmax / log_softmax return
+ * BEM_OK or BEM_ERR_INVALID and leave `out` untouched on failure.
+ * n == 0 succeeds without dereferencing. `out` may alias `x`.
+ * Empty -> logsumexp -inf. Any NaN -> that first payload. Any +inf
+ * (no NaN) -> logsumexp +inf, softmax 1/k on those positions and +0
+ * elsewhere, log_softmax -inf on finite inputs and a canonical NaN
+ * on non-finite inputs. All -inf -> logsumexp -inf, softmax and
+ * log_softmax canonical NaN. */
+float bem_logsumexp_f32(const float *x, size_t n);
+double bem_logsumexp_f64(const double *x, size_t n);
+int32_t bem_softmax_f32(const float *x, float *out, size_t n);
+int32_t bem_softmax_f64(const double *x, double *out, size_t n);
+int32_t bem_log_softmax_f32(const float *x, float *out, size_t n);
+int32_t bem_log_softmax_f64(const double *x, double *out, size_t n);
 
 /* ---- In-place elementwise buffers ---------------------------------- */
 /* Apply the named function elementwise in place over `len` elements;

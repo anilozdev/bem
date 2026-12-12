@@ -170,6 +170,88 @@ def run_dot_and_layer():
                   ref.to_bits_f32(ref.deterministic_layer(a_small, b_small, fbias)), f"n={n}")
 
 
+def _pack_f32(v):
+    """Round to f32. Magnitudes past the f32 range become signed inf."""
+    if math.isnan(v):
+        return struct.unpack("<f", struct.pack("<f", v))[0]
+    if math.isinf(v) or abs(v) > 3.4028234663852886e38:
+        return math.copysign(float("inf"), v)
+    return struct.unpack("<f", struct.pack("<f", v))[0]
+
+
+def _bits_f32_seq(seq):
+    return [bem_py.to_bits_f32(v) for v in seq]
+
+
+def _bits_f64_seq(seq):
+    return [f64b(float(v)) for v in seq]
+
+
+def run_softmax():
+    """Rust slice kernels vs the pure-Python mirror. Own seed."""
+    rng = random.Random(0x50F7)
+    lengths = [0, 1, 2, 3, 4, 7, 8, 15, 16, 17, 63, 64, 65]
+    for n in lengths:
+        trials = 1 if n >= 63 else 3
+        for trial in range(trials):
+            if trial == 2:
+                xs = [loguniform(rng, -20, 8) for _ in range(n)]
+            else:
+                xs = [rng.uniform(-6.0, 6.0) for _ in range(n)]
+            f32s = [struct.unpack("<f", struct.pack("<f", v))[0] for v in xs]
+            check(
+                "f64.logsumexp",
+                f64b(bem_py.logsumexp_f64(xs)),
+                f64b(ref.logsumexp_f64(xs)),
+                f"n={n}",
+            )
+            check(
+                "f32.logsumexp",
+                bem_py.to_bits_f32(bem_py.logsumexp_f32(f32s)),
+                ref.to_bits_f32(ref.logsumexp_f32(f32s)),
+                f"n={n}",
+            )
+            for name in ("softmax", "log_softmax"):
+                rust64 = getattr(bem_py, f"{name}_f64")(xs)
+                pure64 = getattr(ref, f"{name}_f64")(xs)
+                for i, (g, w) in enumerate(zip(_bits_f64_seq(rust64), _bits_f64_seq(pure64))):
+                    check(f"f64.{name}", g, w, f"n={n} i={i}")
+                rust32 = getattr(bem_py, f"{name}_f32")(f32s)
+                pure32 = getattr(ref, f"{name}_f32")(f32s)
+                for i, (g, w) in enumerate(zip(_bits_f32_seq(rust32), _bits_f32_seq(pure32))):
+                    check(f"f32.{name}", g, w, f"n={n} i={i}")
+    # Specials the mirror must reproduce bit-for-bit.
+    specials = [
+        [],
+        [float("inf"), 1.0, float("-inf"), float("inf")],
+        [float("-inf"), float("-inf")],
+        [float("nan"), 1.0, float("inf")],
+        [0.0, -0.0],
+        [-0.0],
+        [1e300, 1e300],
+        [math.ldexp(1.0, -1074), math.ldexp(1.0, -1074)],
+    ]
+    for xs in specials:
+        check(
+            "f64.logsumexp.special",
+            f64b(bem_py.logsumexp_f64(xs)),
+            f64b(ref.logsumexp_f64(xs)),
+            f"x={xs!r}",
+        )
+        for name in ("softmax", "log_softmax"):
+            rust64 = getattr(bem_py, f"{name}_f64")(xs)
+            pure64 = getattr(ref, f"{name}_f64")(xs)
+            for i, (g, w) in enumerate(zip(_bits_f64_seq(rust64), _bits_f64_seq(pure64))):
+                check(f"f64.{name}.special", g, w, f"i={i} x={xs!r}")
+        f32s = [_pack_f32(v) for v in xs]
+        check(
+            "f32.logsumexp.special",
+            bem_py.to_bits_f32(bem_py.logsumexp_f32(f32s)),
+            ref.to_bits_f32(ref.logsumexp_f32(f32s)),
+            f"x={f32s!r}",
+        )
+
+
 def run_numpy_torch():
     try:
         import numpy as np
@@ -182,6 +264,17 @@ def run_numpy_torch():
     got = bem_py.deterministic_layer(w, x, 0.125)
     want = bem_py.deterministic_layer(w.tolist(), x.tolist(), 0.125)
     check("numpy.layer", bem_py.to_bits_f32(got), bem_py.to_bits_f32(want))
+    logits = rng.standard_normal(64).astype(np.float32)
+    sm = bem_py.softmax_f32(logits)
+    sm_list = bem_py.softmax_f32(logits.tolist())
+    for i, (a, b) in enumerate(zip(sm, sm_list)):
+        check("numpy.softmax", bem_py.to_bits_f32(a), bem_py.to_bits_f32(b), f"i={i}")
+    # Write into a caller-owned buffer (zero-copy out).
+    dest = np.empty_like(logits)
+    returned = bem_py.softmax_f32(logits, out=dest)
+    assert returned is dest
+    for i, (a, b) in enumerate(zip(dest, sm)):
+        check("numpy.softmax.out", bem_py.to_bits_f32(a), bem_py.to_bits_f32(b), f"i={i}")
     # Shadow mode: a pure-Python layer verified against Rust.
     @bem_py.shadow_check
     def py_layer(weights, inputs, bias=0.0):
@@ -204,6 +297,7 @@ def run_numpy_torch():
 def main():
     run_unary()
     run_dot_and_layer()
+    run_softmax()
     run_numpy_torch()
     total = sum(COUNTS.values())
     for name in sorted(COUNTS):

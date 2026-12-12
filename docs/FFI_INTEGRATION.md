@@ -92,10 +92,12 @@ Memory-layout rules:
   arguments (NULL buffer with non-zero length, unknown mode) yield
   NaN. A NULL pointer with zero extent is accepted and never
   dereferenced.
-- `bem_gemm_*` / `bem_gemv_*` return `BEM_OK` (0) or
-  `BEM_ERR_INVALID` (1) — also for dimension overflow — and leave
-  `out` untouched on failure. Zero output elements succeed without
-  accessing the inputs.
+- `bem_gemm_*` / `bem_gemv_*` and `bem_softmax_*` /
+  `bem_log_softmax_*` return `BEM_OK` (0) or `BEM_ERR_INVALID` (1)
+  — GEMM/GEMV also for dimension overflow — and leave `out`
+  untouched on failure. Zero output elements succeed without
+  accessing the inputs. `bem_logsumexp_*` is float-returning:
+  NULL with `n > 0` is NaN, and `n == 0` is `-inf`.
 - All functions are pure and thread-safe given disjoint buffers;
   results do not depend on thread count, SIMD width, or OS.
 
@@ -115,6 +117,22 @@ fixed: sigmoid saturates at `+40` / `-750`, softplus is linear for
 | `bem_softplus_f32` / `bem_softplus_f64` | `ln(1+exp(x))` |
 | `bem_silu_f32` / `bem_silu_f64` | `x·sigmoid(x)`; signed zero preserved |
 | `bem_gelu_f32` / `bem_gelu_f64` | exact erf GELU, not the tanh approximation |
+
+## logsumexp, softmax, log_softmax
+
+Slice kernels. The sum of shifted exponentials uses the 64-leaf
+tree accumulated in double-double, then one rounding. f32 is one
+cast of the f64 result. `out` may alias `x`.
+
+| Symbol | Returns | Meaning |
+|---|---|---|
+| `bem_logsumexp_f32` / `bem_logsumexp_f64` | `T` | `m + ln(sum(exp(x_i - m)))`; empty and all `-inf` are `-inf`; first NaN payload wins; any `+inf` (no NaN) is `+inf` |
+| `bem_softmax_f32` / `bem_softmax_f64` | `int32_t` | `exp(x_i - m) / sum` into `out`; `+inf` positions get `1/k` and the rest `+0`; all `-inf` is canonical NaN |
+| `bem_log_softmax_f32` / `bem_log_softmax_f64` | `int32_t` | `x_i - logsumexp(x)` into `out`; with `+inf` present, finite inputs are `-inf` and non-finite inputs are canonical NaN |
+
+Status `1` means a NULL pointer with `n > 0`. `n == 0` returns `0`
+and does not dereference. Manufactured NaN payloads are
+`0x7ff8000000000000` (f64) and `0x7fc00000` (f32).
 
 ## Troubleshooting
 

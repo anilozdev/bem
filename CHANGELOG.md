@@ -4,9 +4,53 @@ All notable changes to BitExact-Math (BEM) will be documented in this file.
 
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.2.0"`).
+The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.3.0"`).
 
 ## [Unreleased]
+
+## [0.3.0] - 2026-12-12
+
+### Added
+
+- **Slice `logsumexp`, `softmax`, and `log_softmax`** for `f32` and
+  `f64`. The maximum is an exact index-order fold. Shifted
+  exponentials are summed in double-double on the existing 64-element
+  leaf / 4-lane / adjacent-pair tree (not `sum_f64`), and each f64
+  result is one `hi + lo` rounding. f32 promotes, runs that kernel,
+  and casts once. An f32 NaN payload is preserved; a NaN the kernel
+  manufactures is the quiet payload `0x7ff8000000000000` (f64) /
+  `0x7fc00000` (f32). Empty and all `-inf` log-sum-exp are `-inf`.
+  Any NaN wins over `+inf`. Any `+inf` and no NaN: softmax writes
+  `1/k` on those positions and `+0` elsewhere; log-softmax writes
+  `-inf` on finite inputs and a canonical NaN on non-finite inputs.
+  `out` may alias the input.
+- C ABI: `bem_logsumexp_{f32,f64}` (NaN on a null pointer with
+  `n > 0`, `-inf` for `n == 0`), `bem_softmax_{f32,f64}` and
+  `bem_log_softmax_{f32,f64}` (status `0` / `1`, `out` untouched on
+  failure). Python: `bem_py` wrappers (NumPy / contiguous PyTorch,
+  optional `out` buffer) and the same tree in `reference.py`.
+- Golden vectors (`tests/vectors/softmax_f32.txt`,
+  `softmax_f64.txt`) against mpmath at 80 digits, in new files so
+  the unary vector lines stay byte-identical. Differential coverage
+  is in `run_differential.py` (4,918 checks, max ULP = 0).
+- Fingerprint: six lines appended after `gelu_f32`
+  (`logsumexp`, `softmax`, `log_softmax`, each `_f64` then `_f32`).
+  The previous 52 lines stay a byte-identical prefix whose SHA-256
+  is still
+  `fa79b69dbe5c273a6d6cf195417488c8d8b95a796aefd473016f2e55ff8c0353`
+  (52 lines, 4,043 bytes). New manifest: 58 lines, 4,517 bytes,
+  SHA-256
+  `0a848b14f3b3a87091c4bed86ceabc6edf05b6691befcefa8e2da4658703d498`.
+- `bem-audit` flags SciPy / PyTorch / NumPy spellings of `softmax`,
+  `log_softmax`, and `logsumexp` and names the `bem_py` replacement.
+  `bem_py.softmax_*` call sites are not flagged.
+
+### Changed
+
+- Workspace version is `0.3.0` in the root `Cargo.toml` and
+  `python/pyproject.toml`. Path dependencies between publishable
+  crates (`bem-elem`'s dev-dependency on `bem-core`, `bem-ffi`, and
+  `bem-cli`) and the unpublished `bem-bench` package match `0.3.0`.
 
 ## [0.2.0] - 2026-12-11
 

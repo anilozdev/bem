@@ -7,12 +7,12 @@ it assumes.
 ## Versioning
 
 - Single version source: `[workspace.package] version` in the root
-  `Cargo.toml` (currently `0.2.0`). Every member crate inherits it.
+  `Cargo.toml` (currently `0.3.0`). Every member crate inherits it.
 - `python/pyproject.toml` (`project.version`) must match. The release
   workflow asserts `Cargo.toml` == `pyproject.toml` == tag (minus the
   leading `v`) on every run.
 - Internal path dependencies between publishable crates must also
-  carry `version = "0.2.0"` (already set for `bem-ffi`/`bem-cli`
+  carry `version = "0.3.0"` (already set for `bem-ffi`/`bem-cli`
   deps and `bem-elem`'s dev-dependency). `bem-bench` is
   `publish = false` and is never published; its path dependencies
   carry the same version so Cargo's requirement matches the
