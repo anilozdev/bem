@@ -3,19 +3,16 @@
 //! the scalar compensated atanh path, so results are bit-identical
 //! per element), exposing instruction-level parallelism across lanes.
 
-#[cfg(not(target_feature = "avx512f"))]
-use crate::dd::{ln2_dd, mul_pow2, two_prod, two_sum, DD};
-#[cfg(not(target_feature = "avx512f"))]
+use crate::dd::{ln2_dd, mul_pow2, two_prod_select, two_sum, DD};
 use crate::log_pow::{ln_f64, odd_deriv_coeffs, odd_reciprocals};
 
-#[cfg(not(target_feature = "avx512f"))]
 const SQRT2: f64 = std::f64::consts::SQRT_2;
 
 /// Per-element reduction: returns `(e, z)` with `m = x / 2^e` in
 /// `[sqrt(1/2), sqrt(2))` and `z = (m-1)/(m+1)` in DD, mirroring
 /// the scalar `ln_dd` reduction exactly.
-#[cfg(not(target_feature = "avx512f"))]
-fn reduce_ln(x: f64) -> (i32, DD) {
+#[inline(always)]
+fn reduce_ln<const FMA: bool>(x: f64) -> (i32, DD) {
     let mut d = DD::from_f64(x);
     let mut adj: i32 = 0;
     while ((d.hi.to_bits() >> 52) & 0x7ff) == 0 && d.hi != 0.0 {
@@ -35,25 +32,25 @@ fn reduce_ln(x: f64) -> (i32, DD) {
         m = m.scale_pow2(-1);
         e += 1;
     }
-    let z = m.sub_f64(1.0).div_compensated(m.add_f64(1.0));
+    let z = m.sub_f64(1.0).div_compensated_at::<FMA>(m.add_f64(1.0));
     (e, z)
 }
 
-#[cfg(not(target_feature = "avx512f"))]
-fn ln_batch4(xs: [f64; 4]) -> [f64; 4] {
+#[inline(always)]
+pub(crate) fn ln_batch4<const FMA: bool>(xs: [f64; 4]) -> [f64; 4] {
     let mut it = xs.iter();
     let x0 = it.next().copied().unwrap_or(0.0);
     let x1 = it.next().copied().unwrap_or(0.0);
     let x2 = it.next().copied().unwrap_or(0.0);
     let x3 = it.next().copied().unwrap_or(0.0);
-    let (e0, z0) = reduce_ln(x0);
-    let (e1, z1) = reduce_ln(x1);
-    let (e2, z2) = reduce_ln(x2);
-    let (e3, z3) = reduce_ln(x3);
-    let w0 = z0.mul(z0);
-    let w1 = z1.mul(z1);
-    let w2 = z2.mul(z2);
-    let w3 = z3.mul(z3);
+    let (e0, z0) = reduce_ln::<FMA>(x0);
+    let (e1, z1) = reduce_ln::<FMA>(x1);
+    let (e2, z2) = reduce_ln::<FMA>(x2);
+    let (e3, z3) = reduce_ln::<FMA>(x3);
+    let w0 = z0.mul_at::<FMA>(z0);
+    let w1 = z1.mul_at::<FMA>(z1);
+    let w2 = z2.mul_at::<FMA>(z2);
+    let w3 = z3.mul_at::<FMA>(z3);
     let coeffs = odd_reciprocals();
     let derivs = odd_deriv_coeffs();
     let top = coeffs.get(19).copied().unwrap_or(DD::ONE);
@@ -62,22 +59,22 @@ fn ln_batch4(xs: [f64; 4]) -> [f64; 4] {
     let (mut p2, mut ep2) = (top.hi, top.lo);
     let (mut p3, mut ep3) = (top.hi, top.lo);
     for coeff in coeffs.get(..19).unwrap_or(&[]).iter().rev() {
-        let (prod, pi) = two_prod(p0, w0.hi);
+        let (prod, pi) = two_prod_select::<FMA>(p0, w0.hi);
         let (s, sg) = two_sum(prod, coeff.hi);
         ep0 = ep0 * w0.hi + pi;
         ep0 = ep0 + sg + coeff.lo;
         p0 = s;
-        let (prod, pi) = two_prod(p1, w1.hi);
+        let (prod, pi) = two_prod_select::<FMA>(p1, w1.hi);
         let (s, sg) = two_sum(prod, coeff.hi);
         ep1 = ep1 * w1.hi + pi;
         ep1 = ep1 + sg + coeff.lo;
         p1 = s;
-        let (prod, pi) = two_prod(p2, w2.hi);
+        let (prod, pi) = two_prod_select::<FMA>(p2, w2.hi);
         let (s, sg) = two_sum(prod, coeff.hi);
         ep2 = ep2 * w2.hi + pi;
         ep2 = ep2 + sg + coeff.lo;
         p2 = s;
-        let (prod, pi) = two_prod(p3, w3.hi);
+        let (prod, pi) = two_prod_select::<FMA>(p3, w3.hi);
         let (s, sg) = two_sum(prod, coeff.hi);
         ep3 = ep3 * w3.hi + pi;
         ep3 = ep3 + sg + coeff.lo;
@@ -89,22 +86,22 @@ fn ln_batch4(xs: [f64; 4]) -> [f64; 4] {
     let (mut d2, mut ed2) = (dtop.hi, dtop.lo);
     let (mut d3, mut ed3) = (dtop.hi, dtop.lo);
     for coeff in derivs.get(..18).unwrap_or(&[]).iter().rev() {
-        let (prod, pi) = two_prod(d0, w0.hi);
+        let (prod, pi) = two_prod_select::<FMA>(d0, w0.hi);
         let (s, sg) = two_sum(prod, coeff.hi);
         ed0 = ed0 * w0.hi + pi;
         ed0 = ed0 + sg + coeff.lo;
         d0 = s;
-        let (prod, pi) = two_prod(d1, w1.hi);
+        let (prod, pi) = two_prod_select::<FMA>(d1, w1.hi);
         let (s, sg) = two_sum(prod, coeff.hi);
         ed1 = ed1 * w1.hi + pi;
         ed1 = ed1 + sg + coeff.lo;
         d1 = s;
-        let (prod, pi) = two_prod(d2, w2.hi);
+        let (prod, pi) = two_prod_select::<FMA>(d2, w2.hi);
         let (s, sg) = two_sum(prod, coeff.hi);
         ed2 = ed2 * w2.hi + pi;
         ed2 = ed2 + sg + coeff.lo;
         d2 = s;
-        let (prod, pi) = two_prod(d3, w3.hi);
+        let (prod, pi) = two_prod_select::<FMA>(d3, w3.hi);
         let (s, sg) = two_sum(prod, coeff.hi);
         ed3 = ed3 * w3.hi + pi;
         ed3 = ed3 + sg + coeff.lo;
@@ -115,9 +112,9 @@ fn ln_batch4(xs: [f64; 4]) -> [f64; 4] {
         if !x.is_finite() || x <= 0.0 {
             return ln_f64(x);
         }
-        let p2 = DD::new(p, e).add(DD::new(dp, de).mul_f64(w.lo));
-        let ln_m = p2.mul(z).mul_f64(2.0);
-        ln_m.add(ln2.mul_f64(f64::from(exp))).to_f64()
+        let p2 = DD::new(p, e).add(DD::new(dp, de).mul_f64_at::<FMA>(w.lo));
+        let ln_m = p2.mul_at::<FMA>(z).mul_f64_at::<FMA>(2.0);
+        ln_m.add(ln2.mul_f64_at::<FMA>(f64::from(exp))).to_f64()
     };
     [
         finish(p0, ep0, d0, ed0, w0, z0, e0, x0),
@@ -134,13 +131,20 @@ fn ln_batch4(xs: [f64; 4]) -> [f64; 4] {
 /// Panics if `inputs` and `out` have different lengths.
 pub fn ln_f64_batch(inputs: &[f64], out: &mut [f64]) {
     assert_eq!(inputs.len(), out.len(), "ln_f64_batch length mismatch");
-    #[cfg(target_feature = "avx512f")]
-    crate::simd_ln::ln_f64_batch_avx512(inputs, out);
-    #[cfg(not(target_feature = "avx512f"))]
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bem_core::use_avx512_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_ln::ln_f64_batch_avx512(inputs, out);
+            return;
+        }
+    }
+    #[cfg(test)]
+    crate::fma_dispatch::note_batch_path(false);
     ln_batch4_chunks(inputs, out);
 }
 
-#[cfg(not(target_feature = "avx512f"))]
 fn ln_batch4_chunks(inputs: &[f64], out: &mut [f64]) {
     let (in_full, in_rem) = inputs.as_chunks::<4>();
     let (out_full, out_rem) = out.as_chunks_mut::<4>();
@@ -152,7 +156,7 @@ fn ln_batch4_chunks(inputs: &[f64], out: &mut [f64]) {
             it.next().copied().unwrap_or(0.0),
             it.next().copied().unwrap_or(0.0),
         ];
-        let vals = ln_batch4(xs);
+        let vals = crate::fma_dispatch::ln_batch4(xs);
         for (slot, v) in outp.iter_mut().zip(vals.iter()) {
             *slot = *v;
         }

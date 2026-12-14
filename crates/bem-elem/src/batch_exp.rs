@@ -3,9 +3,7 @@
 //! lane executes exactly the scalar operation sequence, so
 //! per-element results are bit-identical to `exp_f64`.
 
-#[cfg(not(target_feature = "avx512f"))]
 use crate::dd::{inv_ln2_dd, DD};
-#[cfg(not(target_feature = "avx512f"))]
 use crate::exp::{exp_f64, factorial_reciprocals, ln2_16384_dd, turns_16384};
 
 /// Four-wide interleaved compensated-Horner exp evaluation. Each
@@ -15,14 +13,14 @@ use crate::exp::{exp_f64, factorial_reciprocals, ln2_16384_dd, turns_16384};
 /// independent evaluations exposes instruction-level parallelism
 /// (and SLP packing) across lanes. Lanes outside the fast range
 /// fall back to the scalar `exp_f64` path.
-#[cfg(not(target_feature = "avx512f"))]
-fn exp_batch4(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
+#[inline(always)]
+pub(crate) fn exp_batch4<const FMA: bool>(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
     let ln2_16384 = ln2_16384_dd();
     let turns = turns_16384();
     let inv_hi = inv_ln2_dd().hi;
     let reduce = |x: f64| -> (i64, DD) {
         let k = crate::cody_waite::round_nearest_i64(x * inv_hi * 16384.0);
-        let r = DD::from_f64(x).sub(ln2_16384.mul_f64(k as f64));
+        let r = DD::from_f64(x).sub(ln2_16384.mul_f64_at::<FMA>(k as f64));
         (k, r)
     };
     let (k0, r0) = reduce(x0);
@@ -36,22 +34,22 @@ fn exp_batch4(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
     let (mut p2, mut e2) = (top.hi, top.lo);
     let (mut p3, mut e3) = (top.hi, top.lo);
     for coeff in coeffs.get(..4).unwrap_or(&[]).iter().rev() {
-        let (prod, pi) = crate::dd::two_prod(p0, r0.hi);
+        let (prod, pi) = crate::dd::two_prod_select::<FMA>(p0, r0.hi);
         let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
         e0 = e0 * r0.hi + pi;
         e0 = e0 + sg + coeff.lo;
         p0 = s;
-        let (prod, pi) = crate::dd::two_prod(p1, r1.hi);
+        let (prod, pi) = crate::dd::two_prod_select::<FMA>(p1, r1.hi);
         let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
         e1 = e1 * r1.hi + pi;
         e1 = e1 + sg + coeff.lo;
         p1 = s;
-        let (prod, pi) = crate::dd::two_prod(p2, r2.hi);
+        let (prod, pi) = crate::dd::two_prod_select::<FMA>(p2, r2.hi);
         let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
         e2 = e2 * r2.hi + pi;
         e2 = e2 + sg + coeff.lo;
         p2 = s;
-        let (prod, pi) = crate::dd::two_prod(p3, r3.hi);
+        let (prod, pi) = crate::dd::two_prod_select::<FMA>(p3, r3.hi);
         let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
         e3 = e3 * r3.hi + pi;
         e3 = e3 + sg + coeff.lo;
@@ -62,12 +60,15 @@ fn exp_batch4(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
             return exp_f64(x);
         }
         let v = DD::new(p, e);
-        let v = v.add(v.mul_f64(r.lo));
+        let v = v.add(v.mul_f64_at::<FMA>(r.lo));
         let turn = turns
             .get(k.rem_euclid(16384) as usize)
             .copied()
             .unwrap_or(DD::ONE);
-        let y = v.mul(turn).scale_pow2(k.div_euclid(16384) as i32).to_f64();
+        let y = v
+            .mul_at::<FMA>(turn)
+            .scale_pow2(k.div_euclid(16384) as i32)
+            .to_f64();
         if !y.is_finite() || y == 0.0 {
             exp_f64(x)
         } else {
@@ -84,13 +85,20 @@ fn exp_batch4(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
 
 pub fn exp_f64_batch(inputs: &[f64], out: &mut [f64]) {
     assert_eq!(inputs.len(), out.len(), "exp_f64_batch length mismatch");
-    #[cfg(target_feature = "avx512f")]
-    crate::simd_exp::exp_f64_batch_avx512(inputs, out);
-    #[cfg(not(target_feature = "avx512f"))]
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bem_core::use_avx512_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_exp::exp_f64_batch_avx512(inputs, out);
+            return;
+        }
+    }
+    #[cfg(test)]
+    crate::fma_dispatch::note_batch_path(false);
     exp_batch4_chunks(inputs, out);
 }
 
-#[cfg(not(target_feature = "avx512f"))]
 fn exp_batch4_chunks(inputs: &[f64], out: &mut [f64]) {
     let (in_full, in_rem) = inputs.as_chunks::<4>();
     let (out_full, out_rem) = out.as_chunks_mut::<4>();
@@ -100,7 +108,7 @@ fn exp_batch4_chunks(inputs: &[f64], out: &mut [f64]) {
         let x1 = it.next().copied().unwrap_or(0.0);
         let x2 = it.next().copied().unwrap_or(0.0);
         let x3 = it.next().copied().unwrap_or(0.0);
-        let vals = exp_batch4(x0, x1, x2, x3);
+        let vals = crate::fma_dispatch::exp_batch4(x0, x1, x2, x3);
         for (slot, v) in outp.iter_mut().zip(vals.iter()) {
             *slot = *v;
         }

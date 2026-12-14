@@ -6,7 +6,6 @@
 //! `sin_f64`/`cos_f64`. Lanes outside the Cody-Waite domain fall
 //! back to the scalar wrappers (Payne-Hanek where required).
 
-#[cfg(any(not(target_feature = "avx512f"), test))]
 use crate::trig::{cos_f64, sin_f64};
 
 /// Batch `sin` for f64 slices: `out[i] = sin(inputs[i])`, computed
@@ -16,9 +15,17 @@ use crate::trig::{cos_f64, sin_f64};
 /// Panics if `inputs` and `out` have different lengths.
 pub fn sin_f64_batch(inputs: &[f64], out: &mut [f64]) {
     assert_eq!(inputs.len(), out.len(), "sin_f64_batch length mismatch");
-    #[cfg(target_feature = "avx512f")]
-    crate::simd_trig::sin_f64_batch_avx512(inputs, out);
-    #[cfg(not(target_feature = "avx512f"))]
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bem_core::use_avx512_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_trig::sin_f64_batch_avx512(inputs, out);
+            return;
+        }
+    }
+    #[cfg(test)]
+    crate::fma_dispatch::note_batch_path(false);
     for (x, o) in inputs.iter().zip(out.iter_mut()) {
         *o = sin_f64(*x);
     }
@@ -30,9 +37,17 @@ pub fn sin_f64_batch(inputs: &[f64], out: &mut [f64]) {
 /// Panics if `inputs` and `out` have different lengths.
 pub fn cos_f64_batch(inputs: &[f64], out: &mut [f64]) {
     assert_eq!(inputs.len(), out.len(), "cos_f64_batch length mismatch");
-    #[cfg(target_feature = "avx512f")]
-    crate::simd_trig::cos_f64_batch_avx512(inputs, out);
-    #[cfg(not(target_feature = "avx512f"))]
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bem_core::use_avx512_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_trig::cos_f64_batch_avx512(inputs, out);
+            return;
+        }
+    }
+    #[cfg(test)]
+    crate::fma_dispatch::note_batch_path(false);
     for (x, o) in inputs.iter().zip(out.iter_mut()) {
         *o = cos_f64(*x);
     }

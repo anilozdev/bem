@@ -21,7 +21,6 @@ use crate::simd_exp::{
 };
 use crate::trig::{cos_f64, sin_f64};
 use crate::trig_series::{cos_coeffs, cos_deriv_coeffs, sin_coeffs, sin_deriv_coeffs, trig_deg};
-#[cfg(target_feature = "avx512f")]
 use std::arch::x86_64::{
     __m512d, __m512i, __mmask8, _mm512_add_pd, _mm512_and_pd, _mm512_and_si512,
     _mm512_castpd_si512, _mm512_cmpeq_epi64_mask, _mm512_cvtepi64_pd, _mm512_cvtpd_epi64,
@@ -30,15 +29,13 @@ use std::arch::x86_64::{
     _mm512_sub_pd,
 };
 
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 unsafe fn dd_neg512(hi: __m512d, lo: __m512d) -> (__m512d, __m512d) {
     let zero = _mm512_set1_pd(0.0);
     (_mm512_sub_pd(zero, hi), _mm512_sub_pd(zero, lo))
 }
 
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 unsafe fn dd_add_f64_512(hi: __m512d, lo: __m512d, b: __m512d) -> (__m512d, __m512d) {
     let (s, e0) = two_sum512(hi, b);
     let e = _mm512_add_pd(e0, lo);
@@ -50,8 +47,7 @@ unsafe fn dd_add_f64_512(hi: __m512d, lo: __m512d, b: __m512d) -> (__m512d, __m5
 /// fractional part of the hi-only quotient estimate `x·(2/π).hi`
 /// (lanes with `|frac|` within 1e-8 of 0.5 must fall back to the
 /// scalar path — see the caller).
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 unsafe fn reduce512(xv: __m512d) -> (__m512d, __m512d, __m512i, __m512d) {
     let zero = _mm512_set1_pd(0.0);
     // k from the hi word alone (mirrors scalar Cody–Waite): the
@@ -77,8 +73,7 @@ unsafe fn reduce512(xv: __m512d) -> (__m512d, __m512d, __m512i, __m512d) {
     (r_hi, r_lo, kv, frac)
 }
 
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 unsafe fn batch_p512(
     z_hi: __m512d,
     z_lo: __m512d,
@@ -94,8 +89,7 @@ unsafe fn batch_p512(
     dd_add512(p_hi, p_lo, c_hi, c_lo)
 }
 
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 unsafe fn trig_batch8_avx512(inputs: &[f64], out: &mut [f64], is_sin: bool) {
     let (in_full, in_rem) = inputs.as_chunks::<8>();
     let (out_full, out_rem) = out.as_chunks_mut::<8>();
@@ -262,14 +256,12 @@ unsafe fn trig_batch8_avx512(inputs: &[f64], out: &mut [f64], is_sin: bool) {
 }
 
 /// Batch sin entry point used on AVX-512 targets.
-#[cfg(target_feature = "avx512f")]
 pub(crate) fn sin_f64_batch_avx512(inputs: &[f64], out: &mut [f64]) {
     debug_assert_eq!(inputs.len(), out.len());
     unsafe { trig_batch8_avx512(inputs, out, true) }
 }
 
 /// Batch cos entry point used on AVX-512 targets.
-#[cfg(target_feature = "avx512f")]
 pub(crate) fn cos_f64_batch_avx512(inputs: &[f64], out: &mut [f64]) {
     debug_assert_eq!(inputs.len(), out.len());
     unsafe { trig_batch8_avx512(inputs, out, false) }

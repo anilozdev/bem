@@ -19,7 +19,6 @@ pub(crate) fn erf_factor() -> DD {
 /// `erf(x) = (2/sqrt(pi)) · x · Σ b_n (x^2)^n`, built once with the
 /// reference DD division. (Batch kernels only; the scalar path
 /// uses the positive series below.)
-#[cfg(all(target_feature = "fma", not(target_feature = "avx512f")))]
 pub(crate) fn erf_coeffs() -> &'static [DD] {
     static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
     TABLE.get_or_init(|| {
@@ -38,7 +37,6 @@ pub(crate) fn erf_coeffs() -> &'static [DD] {
 
 /// Derivative coefficients `(k+1) · b_{k+1}` for the compensated
 /// correction term.
-#[cfg(all(target_feature = "fma", not(target_feature = "avx512f")))]
 pub(crate) fn erf_deriv_coeffs() -> &'static [DD] {
     static TABLE: OnceLock<Vec<DD>> = OnceLock::new();
     TABLE.get_or_init(|| {
@@ -91,7 +89,8 @@ pub(crate) fn erf_pos_deriv_coeffs() -> &'static [DD] {
     })
 }
 
-fn erf_compensated(x: DD) -> DD {
+#[inline(always)]
+fn erf_compensated<const FMA: bool>(x: DD) -> DD {
     let ax = x.hi.abs();
     // Degrees chosen so the omitted tail is < ~1e-33 relative to
     // the (positive) sum at the tier boundary (mpmath-prototyped)
@@ -113,29 +112,37 @@ fn erf_compensated(x: DD) -> DD {
     // P(z) at z.hi via compensated Horner, plus P'(z.hi)·z.lo
     // correction for the DD square's lo part (plain-f64 P' is
     // safe: all-positive terms, no cancellation).
-    let z = x.mul(x);
-    let p = DD::polyval_compensated(erf_pos_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
+    let z = x.mul_at::<FMA>(x);
+    let p = DD::polyval_compensated_at::<FMA>(erf_pos_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
     let dp =
         crate::trig_series::polyval_f64(erf_pos_deriv_coeffs().get(..deg).unwrap_or(&[]), z.hi);
-    let p2 = p.add(DD::from_f64(dp).mul_f64(z.lo));
-    p2.mul(x).mul(erf_factor()).mul(crate::exp::exp_dd(z.neg()))
+    let p2 = p.add(DD::from_f64(dp).mul_f64_at::<FMA>(z.lo));
+    p2.mul_at::<FMA>(x)
+        .mul_at::<FMA>(erf_factor())
+        .mul_at::<FMA>(crate::exp::exp_dd_impl::<FMA>(z.neg()))
 }
 
 /// `erf(x)` in double-double. Positive-term series (scalar);
 /// for `|x| > 6` the result
 /// is `±1` at double-double precision (erfc(6) ≈ 2e-17 < 2^-53).
+#[inline(always)]
 pub(crate) fn erf_dd(x: DD) -> DD {
+    crate::fma_dispatch::erf_dd(x)
+}
+
+#[inline(always)]
+pub(crate) fn erf_dd_impl<const FMA: bool>(x: DD) -> DD {
     if x.hi > 6.0 {
         return DD::ONE;
     }
     if x.hi < -6.0 {
         return DD::ONE.neg();
     }
-    erf_compensated(x)
+    erf_compensated::<FMA>(x)
 }
 
-#[cfg(all(target_feature = "fma", not(target_feature = "avx512f")))]
-fn erf_batch4(xs: [f64; 4]) -> [f64; 4] {
+#[inline(always)]
+pub(crate) fn erf_batch4<const FMA: bool>(xs: [f64; 4]) -> [f64; 4] {
     let mut it = xs.iter();
     let x0 = it.next().copied().unwrap_or(0.0);
     let x1 = it.next().copied().unwrap_or(0.0);
@@ -153,10 +160,10 @@ fn erf_batch4(xs: [f64; 4]) -> [f64; 4] {
     } else {
         32
     };
-    let z0 = DD::from_f64(x0).mul(DD::from_f64(x0));
-    let z1 = DD::from_f64(x1).mul(DD::from_f64(x1));
-    let z2 = DD::from_f64(x2).mul(DD::from_f64(x2));
-    let z3 = DD::from_f64(x3).mul(DD::from_f64(x3));
+    let z0 = DD::from_f64(x0).mul_at::<FMA>(DD::from_f64(x0));
+    let z1 = DD::from_f64(x1).mul_at::<FMA>(DD::from_f64(x1));
+    let z2 = DD::from_f64(x2).mul_at::<FMA>(DD::from_f64(x2));
+    let z3 = DD::from_f64(x3).mul_at::<FMA>(DD::from_f64(x3));
     let coeffs = erf_coeffs();
     let derivs = erf_deriv_coeffs();
     let top = coeffs.get(deg).copied().unwrap_or(DD::ONE);
@@ -165,22 +172,22 @@ fn erf_batch4(xs: [f64; 4]) -> [f64; 4] {
     let (mut p2, mut e2) = (top.hi, top.lo);
     let (mut p3, mut e3) = (top.hi, top.lo);
     for coeff in coeffs.get(..deg).unwrap_or(&[]).iter().rev() {
-        let (prod, pi) = crate::dd::two_prod(p0, z0.hi);
+        let (prod, pi) = crate::dd::two_prod_select::<FMA>(p0, z0.hi);
         let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
         e0 = e0 * z0.hi + pi;
         e0 = e0 + sg + coeff.lo;
         p0 = s;
-        let (prod, pi) = crate::dd::two_prod(p1, z1.hi);
+        let (prod, pi) = crate::dd::two_prod_select::<FMA>(p1, z1.hi);
         let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
         e1 = e1 * z1.hi + pi;
         e1 = e1 + sg + coeff.lo;
         p1 = s;
-        let (prod, pi) = crate::dd::two_prod(p2, z2.hi);
+        let (prod, pi) = crate::dd::two_prod_select::<FMA>(p2, z2.hi);
         let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
         e2 = e2 * z2.hi + pi;
         e2 = e2 + sg + coeff.lo;
         p2 = s;
-        let (prod, pi) = crate::dd::two_prod(p3, z3.hi);
+        let (prod, pi) = crate::dd::two_prod_select::<FMA>(p3, z3.hi);
         let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
         e3 = e3 * z3.hi + pi;
         e3 = e3 + sg + coeff.lo;
@@ -192,22 +199,22 @@ fn erf_batch4(xs: [f64; 4]) -> [f64; 4] {
     let (mut d2, mut ed2) = (dtop.hi, dtop.lo);
     let (mut d3, mut ed3) = (dtop.hi, dtop.lo);
     for coeff in derivs.get(..deg - 1).unwrap_or(&[]).iter().rev() {
-        let (prod, pi) = crate::dd::two_prod(d0, z0.hi);
+        let (prod, pi) = crate::dd::two_prod_select::<FMA>(d0, z0.hi);
         let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
         ed0 = ed0 * z0.hi + pi;
         ed0 = ed0 + sg + coeff.lo;
         d0 = s;
-        let (prod, pi) = crate::dd::two_prod(d1, z1.hi);
+        let (prod, pi) = crate::dd::two_prod_select::<FMA>(d1, z1.hi);
         let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
         ed1 = ed1 * z1.hi + pi;
         ed1 = ed1 + sg + coeff.lo;
         d1 = s;
-        let (prod, pi) = crate::dd::two_prod(d2, z2.hi);
+        let (prod, pi) = crate::dd::two_prod_select::<FMA>(d2, z2.hi);
         let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
         ed2 = ed2 * z2.hi + pi;
         ed2 = ed2 + sg + coeff.lo;
         d2 = s;
-        let (prod, pi) = crate::dd::two_prod(d3, z3.hi);
+        let (prod, pi) = crate::dd::two_prod_select::<FMA>(d3, z3.hi);
         let (s, sg) = crate::dd::two_sum(prod, coeff.hi);
         ed3 = ed3 * z3.hi + pi;
         ed3 = ed3 + sg + coeff.lo;
@@ -221,8 +228,10 @@ fn erf_batch4(xs: [f64; 4]) -> [f64; 4] {
         if !x.is_finite() || x.abs() > 6.0 {
             return crate::trig::erf_f64(x);
         }
-        let p2 = DD::new(p, e).add(DD::new(dp, de).mul_f64(z.lo));
-        p2.mul(DD::from_f64(x)).mul(factor).to_f64()
+        let p2 = DD::new(p, e).add(DD::new(dp, de).mul_f64_at::<FMA>(z.lo));
+        p2.mul_at::<FMA>(DD::from_f64(x))
+            .mul_at::<FMA>(factor)
+            .to_f64()
     };
     [
         finish(p0, e0, d0, ed0, z0, x0),
@@ -241,17 +250,26 @@ fn erf_batch4(xs: [f64; 4]) -> [f64; 4] {
 /// Panics if `inputs` and `out` have different lengths.
 pub fn erf_f64_batch(inputs: &[f64], out: &mut [f64]) {
     assert_eq!(inputs.len(), out.len(), "erf_f64_batch length mismatch");
-    #[cfg(all(target_feature = "fma", target_feature = "avx512f"))]
-    crate::simd_erf::erf_f64_batch_avx512(inputs, out);
-    #[cfg(all(target_feature = "fma", not(target_feature = "avx512f")))]
-    erf_batch4_chunks(inputs, out);
-    #[cfg(not(target_feature = "fma"))]
-    for (x, o) in inputs.iter().zip(out.iter_mut()) {
-        *o = crate::trig::erf_f64(*x);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bem_core::use_avx512_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_erf::erf_f64_batch_avx512(inputs, out);
+            return;
+        }
+    }
+    #[cfg(test)]
+    crate::fma_dispatch::note_batch_path(false);
+    if bem_core::use_fma() {
+        erf_batch4_chunks(inputs, out);
+    } else {
+        for (x, o) in inputs.iter().zip(out.iter_mut()) {
+            *o = crate::trig::erf_f64(*x);
+        }
     }
 }
 
-#[cfg(all(target_feature = "fma", not(target_feature = "avx512f")))]
 fn erf_batch4_chunks(inputs: &[f64], out: &mut [f64]) {
     let (in_full, in_rem) = inputs.as_chunks::<4>();
     let (out_full, out_rem) = out.as_chunks_mut::<4>();
@@ -263,7 +281,7 @@ fn erf_batch4_chunks(inputs: &[f64], out: &mut [f64]) {
             it.next().copied().unwrap_or(0.0),
             it.next().copied().unwrap_or(0.0),
         ];
-        let vals = erf_batch4(xs);
+        let vals = crate::fma_dispatch::erf_batch4(xs);
         for (slot, v) in outp.iter_mut().zip(vals.iter()) {
             *slot = *v;
         }

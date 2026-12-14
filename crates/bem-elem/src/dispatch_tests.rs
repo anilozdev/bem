@@ -1,0 +1,123 @@
+//! Batch-vs-scalar identity across every tier this CPU can execute.
+//!
+//! Native builds and `--cfg bem_dispatch_tier` fold the tier, so these
+//! tests no-op there. The CI matrix compiles one binary per tier and
+//! runs the ordinary batch and golden-vector tests in that binary.
+
+use bem_core::{
+    dispatch_is_runtime_selectable, force_tier_for_tests, tier_supported_by_cpu, DispatchTier,
+};
+
+fn supported() -> Vec<DispatchTier> {
+    [
+        DispatchTier::Generic,
+        DispatchTier::Fma,
+        DispatchTier::Avx2,
+        DispatchTier::Avx512,
+    ]
+    .into_iter()
+    .filter(|tier| tier_supported_by_cpu(*tier))
+    .collect()
+}
+
+fn canon(x: f64) -> u64 {
+    if x.is_nan() {
+        0x7ff8_0000_0000_0001
+    } else {
+        x.to_bits()
+    }
+}
+
+fn assert_batch_matches_scalar(
+    xs: &[f64],
+    scalar: impl Fn(f64) -> f64,
+    batch: impl Fn(&[f64], &mut [f64]),
+) {
+    let want: Vec<u64> = xs.iter().copied().map(&scalar).map(canon).collect();
+    let mut out = vec![0.0; xs.len()];
+    batch(xs, &mut out);
+    let got: Vec<u64> = out.iter().copied().map(canon).collect();
+    assert_eq!(want, got);
+}
+
+#[test]
+fn batch_matches_scalar_across_tiers() {
+    if !dispatch_is_runtime_selectable() {
+        return;
+    }
+    let mut xs: Vec<f64> = (-80..80).map(|i| i as f64 * 0.25).collect();
+    xs.extend([
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        0.5,
+        2.0,
+        1e-8,
+        1e-20,
+        20.0,
+        -20.0,
+        700.0,
+        -700.0,
+        800.0,
+        -800.0,
+        1e6,
+        -1e6,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+        f64::MIN_POSITIVE,
+    ]);
+    let positive: Vec<f64> = xs.iter().copied().filter(|x| *x > 0.0).collect();
+    let mut reference: Option<Vec<u64>> = None;
+    for tier in supported() {
+        let _guard = force_tier_for_tests(tier).expect("supported tier");
+        assert_batch_matches_scalar(&xs, crate::exp_f64, crate::exp_f64_batch);
+        assert_batch_matches_scalar(&positive, crate::ln_f64, crate::ln_f64_batch);
+        assert_batch_matches_scalar(&xs, crate::sin_f64, crate::sin_f64_batch);
+        assert_batch_matches_scalar(&xs, crate::cos_f64, crate::cos_f64_batch);
+        assert_batch_matches_scalar(&xs, crate::erf_f64, crate::erf_f64_batch);
+        let mut bits = Vec::new();
+        for &x in &xs {
+            bits.push(canon(crate::exp_f64(x)));
+            bits.push(canon(crate::sin_f64(x)));
+            bits.push(canon(crate::cos_f64(x)));
+            bits.push(canon(crate::tanh_f64(x)));
+            bits.push(canon(crate::erf_f64(x)));
+        }
+        for &x in &positive {
+            bits.push(canon(crate::ln_f64(x)));
+        }
+        match &reference {
+            None => reference = Some(bits),
+            Some(expect) => assert_eq!(expect, &bits, "{tier:?} scalar bits diverged"),
+        }
+    }
+}
+
+#[test]
+fn avx512_tier_selects_avx512_batch_kernel() {
+    if !dispatch_is_runtime_selectable() {
+        return;
+    }
+    let xs = [0.2, -0.3, 0.5, 1.25, -2.0, 4.0, 0.0, 8.0];
+    let positive = [0.2, 0.5, 1.25, 2.0, 4.0, 8.0, 1.5, 3.5];
+    let mut out = [0.0; 8];
+    for tier in supported() {
+        let _guard = force_tier_for_tests(tier).expect("supported tier");
+        crate::fma_dispatch::reset_batch_hits();
+        crate::exp_f64_batch(&xs, &mut out);
+        crate::ln_f64_batch(&positive, &mut out);
+        crate::sin_f64_batch(&xs, &mut out);
+        crate::cos_f64_batch(&xs, &mut out);
+        crate::erf_f64_batch(&xs, &mut out);
+        let (avx, fallback) = crate::fma_dispatch::batch_hits();
+        if tier == DispatchTier::Avx512 {
+            assert_eq!(fallback, 0, "avx512 tier took the fallback path");
+            assert_eq!(avx, 5, "expected one entry per batch kernel, got {avx}");
+        } else {
+            assert_eq!(avx, 0, "{tier:?} entered the AVX-512 kernel");
+            assert_eq!(fallback, 5, "{tier:?} fallback hits {fallback}");
+        }
+    }
+}

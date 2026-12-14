@@ -382,3 +382,61 @@ fn end_to_end_extreme_inputs() {
         assert!(ulp_diff(ln_f64(x), x.ln()) <= 1, "ln big {x:?}");
     }
 }
+
+/// Production callers stay out of the Dekker/FMA divergence domains:
+/// every tier this CPU can run returns the same bits.
+#[test]
+fn end_to_end_matches_across_tiers() {
+    use bem_core::{
+        dispatch_is_runtime_selectable, force_tier_for_tests, tier_supported_by_cpu, DispatchTier,
+    };
+    if !dispatch_is_runtime_selectable() {
+        return;
+    }
+    let samples = [
+        0.0,
+        -0.0,
+        0.5,
+        -0.5,
+        1.0,
+        -1.0,
+        2.0,
+        -20.0,
+        1e-20,
+        1e20,
+        709.0,
+        -745.0,
+        f64::MIN_POSITIVE,
+    ];
+    let mut reference: Option<Vec<u64>> = None;
+    for tier in [
+        DispatchTier::Generic,
+        DispatchTier::Fma,
+        DispatchTier::Avx2,
+        DispatchTier::Avx512,
+    ] {
+        if !tier_supported_by_cpu(tier) {
+            continue;
+        }
+        let _guard = force_tier_for_tests(tier).expect("tier");
+        let mut bits = Vec::new();
+        for &x in &samples {
+            bits.push(crate::exp_f64(x).to_bits());
+            bits.push(crate::exp2_f64(x).to_bits());
+            bits.push(crate::expm1_f64(x).to_bits());
+            bits.push(crate::sin_f64(x).to_bits());
+            bits.push(crate::cos_f64(x).to_bits());
+            bits.push(crate::tanh_f64(x).to_bits());
+            bits.push(crate::erf_f64(x).to_bits());
+            if x > 0.0 {
+                bits.push(crate::ln_f64(x).to_bits());
+                bits.push(crate::log2_f64(x).to_bits());
+                bits.push(crate::pow_f64(x, 0.5).to_bits());
+            }
+        }
+        match &reference {
+            None => reference = Some(bits),
+            Some(expect) => assert_eq!(expect, &bits, "{tier:?} diverged from generic"),
+        }
+    }
+}

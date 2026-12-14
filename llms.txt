@@ -2,7 +2,7 @@
 
 > BitExact-Math (BEM) is a zero-dependency, `std`-only library of deterministic, bit-exact, cross-platform reproducible IEEE-754 math for Rust, C, and Python. The same inputs produce the same `to_bits()` patterns across those languages, compilers, optimisation levels, and CPU architectures. It removes implicit FMA contraction, reduction-order differences, platform `libm` transcendentals, and intermediate-precision or tie-breaking differences, so reproducible ML inference and training, cross-platform consensus, and bit-level audits can compare or hash outputs directly.
 
-Version 0.3.0 (`workspace.package.version` in `Cargo.toml`, matched by `python/pyproject.toml`). License: MIT (`LICENSE`). Crates on crates.io: `bem-core`, `bem-elem`, `bem-ffi`, `bem-audit`, `bem-cli`. The Python package on PyPI is `bitexact-math`, imported as `bem_py`. `bem-bench` is repository-only (`publish = false`). Plain text of any file below is `https://raw.githubusercontent.com/anilozdev/bem/main/<path>`.
+Version 0.4.0 (`workspace.package.version` in `Cargo.toml`, matched by `python/pyproject.toml`). License: MIT (`LICENSE`). Crates on crates.io: `bem-core`, `bem-elem`, `bem-ffi`, `bem-audit`, `bem-cli`. The Python package on PyPI is `bitexact-math`, imported as `bem_py`. `bem-bench` is repository-only (`publish = false`). Plain text of any file below is `https://raw.githubusercontent.com/anilozdev/bem/main/<path>`.
 
 ### When to use / when not to use
 
@@ -12,7 +12,7 @@ Skip BEM when the missing pieces below are required, or when platform `libm` / v
 
 ### Supported functions and APIs
 
-Names below are the ones exported by `bem-core`, `bem-elem`, `crates/bem-ffi/include/bem.h`, and `python/bem_py/__init__.py` at version 0.3.0. Each elementary and activation name exists as `_f32` and `_f64` unless noted.
+Names below are the ones exported by `bem-core`, `bem-elem`, `crates/bem-ffi/include/bem.h`, and `python/bem_py/__init__.py` at version 0.4.0. Each elementary and activation name exists as `_f32` and `_f64` unless noted.
 
 - **FMA contract.** `ReductionMode::StrictSep` (`round(round(a*b)+c)`) and `ReductionMode::StrictFma` (`mul_add`, one rounding). Rust: `mul_add_sep_f32`, `mul_add_sep_f64`, `mul_add_fused_f32`, `mul_add_fused_f64`, and `ReductionMode::mul_add_f32` / `mul_add_f64`. C: `bem_mul_add_sep_f32`, `bem_mul_add_fused_f32`, mode ids `BEM_MODE_STRICT_SEP` (0) and `BEM_MODE_STRICT_FMA` (1). Python: `mul_add_sep_f32`, `mul_add_fused_f32`; reduction `mode` is `"sep"` / `"StrictSep"` / `0` or `"fma"` / `"StrictFma"` / `1`.
 - **Reductions.** Rust: `sum_f32`, `sum_f64`, `dot_product_f32`, `dot_product_f64`, `dot_product_f32_parallel`, `dot_product_f64_parallel`. C: `bem_sum_f32`, `bem_sum_f64`, `bem_dot_f32`, `bem_dot_f64`. Python: `sum_f32`, `sum_f64`, `dot_f32`, `dot_f64`. Sums accumulate each value as a multiply-by-one under the chosen mode. Topology: 64-element leaves, 4 lanes `(l0+l1)+(l2+l3)`, adjacent-pair tree.
@@ -31,7 +31,8 @@ Names below are the ones exported by `bem-core`, `bem-elem`, `crates/bem-ffi/inc
 - [Architecture](https://github.com/anilozdev/bem/blob/main/ARCHITECTURE.md): as-built layers, FMA and reduction contracts, transcendental and softmax special cases
 - [FFI integration](https://github.com/anilozdev/bem/blob/main/docs/FFI_INTEGRATION.md): build, per-OS linking, buffer rules, status codes, activations, slice kernels
 - [C header](https://github.com/anilozdev/bem/blob/main/crates/bem-ffi/include/bem.h): hand-maintained C99/C++11 declarations for every `extern "C"` export
-- [Changelog](https://github.com/anilozdev/bem/blob/main/CHANGELOG.md): Keep a Changelog history; workspace version 0.3.0
+- [Changelog](https://github.com/anilozdev/bem/blob/main/CHANGELOG.md): Keep a Changelog history; workspace version 0.4.0
+- [Release notes v0.4.0](https://github.com/anilozdev/bem/blob/main/docs/RELEASE_NOTES_v0.4.0.md): runtime FMA / AVX-512 dispatch; fingerprint unchanged from v0.3.0
 - [Release notes v0.3.0](https://github.com/anilozdev/bem/blob/main/docs/RELEASE_NOTES_v0.3.0.md): softmax family, verification summary, known limitations, fingerprint SHA-256
 
 ## Examples

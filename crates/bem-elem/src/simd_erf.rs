@@ -17,13 +17,11 @@ use crate::simd_exp::{
     dd_add512, dd_mul512, dd_mul_f64_512, exp8_dd512, polyval_compensated512, polyval_f64_512,
 };
 use crate::trig::erf_f64;
-#[cfg(target_feature = "avx512f")]
 use std::arch::x86_64::{
     _mm512_add_pd, _mm512_loadu_pd, _mm512_set1_pd, _mm512_storeu_pd, _mm512_sub_pd,
 };
 
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 unsafe fn erf8_avx512(inputs: &[f64], out: &mut [f64]) {
     let coeffs = erf_pos_coeffs();
     let derivs = erf_pos_deriv_coeffs();
@@ -91,7 +89,6 @@ unsafe fn erf8_avx512(inputs: &[f64], out: &mut [f64]) {
 }
 
 /// Batch erf entry point used on AVX-512+FMA targets.
-#[cfg(target_feature = "avx512f")]
 pub(crate) fn erf_f64_batch_avx512(inputs: &[f64], out: &mut [f64]) {
     debug_assert_eq!(inputs.len(), out.len());
     unsafe { erf8_avx512(inputs, out) }

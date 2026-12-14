@@ -19,7 +19,6 @@ use crate::simd_exp::{
     dd_add512, dd_mul512, dd_mul_f64_512, polyval_compensated512, quick_two_sum512, two_prod512,
     two_sum512,
 };
-#[cfg(target_feature = "avx512f")]
 use std::arch::x86_64::{
     __m512d, __m512i, __mmask8, _mm512_add_epi64, _mm512_add_pd, _mm512_and_si512,
     _mm512_castpd_si512, _mm512_castsi512_pd, _mm512_cmplt_pd_mask, _mm512_cvtepi64_pd,
@@ -31,8 +30,7 @@ use std::arch::x86_64::{
 
 const SQRT2: f64 = std::f64::consts::SQRT_2;
 
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 unsafe fn div_compensated512(
     a_hi: __m512d,
     a_lo: __m512d,
@@ -52,8 +50,7 @@ unsafe fn div_compensated512(
     quick_two_sum512(q1, q2)
 }
 
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 unsafe fn ln8_avx512(inputs: &[f64], out: &mut [f64]) {
     let ln2 = ln2_dd();
     let two_over_ln2 = 2.0 / ln2.hi;
@@ -188,7 +185,6 @@ unsafe fn ln8_avx512(inputs: &[f64], out: &mut [f64]) {
 }
 
 /// Batch ln entry point used on AVX-512 targets.
-#[cfg(target_feature = "avx512f")]
 pub(crate) fn ln_f64_batch_avx512(inputs: &[f64], out: &mut [f64]) {
     debug_assert_eq!(inputs.len(), out.len());
     unsafe { ln8_avx512(inputs, out) }

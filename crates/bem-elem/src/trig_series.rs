@@ -92,22 +92,25 @@ pub(crate) fn polyval_f64(coeffs: &[DD], x: f64) -> f64 {
     p
 }
 
-pub(crate) fn sin_series_compensated(r: DD) -> DD {
+#[inline(always)]
+pub(crate) fn sin_series_compensated<const FMA: bool>(r: DD) -> DD {
     let deg = trig_deg(r.hi.abs());
-    let z = r.mul(r).neg();
-    let p = DD::polyval_compensated_qts(sin_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
+    let z = r.mul_at::<FMA>(r).neg();
+    let p = DD::polyval_compensated_qts_at::<FMA>(sin_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
     // dp is capped at 8 terms: the omitted dp tail (≤ ~2e-18
     // absolute at |z| ≤ 0.617) times z.lo (≤ ~3e-17) contributes
     // ≲1e-34 to P — far below DD epsilon.
     let dp = polyval_f64(sin_deriv_coeffs().get(..deg.min(8)).unwrap_or(&[]), z.hi);
-    p.add(DD::from_f64(dp).mul_f64(z.lo)).mul(r)
+    p.add(DD::from_f64(dp).mul_f64_at::<FMA>(z.lo))
+        .mul_at::<FMA>(r)
 }
 
 /// Compensated-Horner cos on the reduced interval.
-pub(crate) fn cos_series_compensated(r: DD) -> DD {
+#[inline(always)]
+pub(crate) fn cos_series_compensated<const FMA: bool>(r: DD) -> DD {
     let deg = trig_deg(r.hi.abs());
-    let z = r.mul(r).neg();
-    let p = DD::polyval_compensated_qts(cos_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
+    let z = r.mul_at::<FMA>(r).neg();
+    let p = DD::polyval_compensated_qts_at::<FMA>(cos_coeffs().get(..=deg).unwrap_or(&[]), z.hi);
     let dp = polyval_f64(cos_deriv_coeffs().get(..deg.min(8)).unwrap_or(&[]), z.hi);
-    p.add(DD::from_f64(dp).mul_f64(z.lo))
+    p.add(DD::from_f64(dp).mul_f64_at::<FMA>(z.lo))
 }

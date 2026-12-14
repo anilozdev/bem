@@ -71,9 +71,11 @@ fn gemm_impl<T: Red>(
     // with AVX2/AVX-512 available the width-16 blocked kernel packs
     // sixteen cells per register row. Both paths (and the per-cell
     // fallback for remainders) are bit-identical; this only chooses
-    // codegen shape.
-    let use_block4 = !cfg!(target_feature = "avx2") && !cfg!(target_feature = "avx512f");
-    let use_block16 = !use_block4 && n >= 16;
+    // codegen shape. On a baseline build the choice is made from the
+    // cached CPU tier (`dispatch`); native builds fold it to a constant.
+    let wide = crate::dispatch::use_wide_gemm();
+    let use_block4 = !wide;
+    let use_block16 = wide && n >= 16;
     let has_remainder = !use_block16 || !n.is_multiple_of(16);
     let b_t = if has_remainder {
         transpose_b(b, k, n)
@@ -96,7 +98,7 @@ fn gemm_impl<T: Red>(
             while col + 16 <= n {
                 let bt_block = blocked.get(blk * k * 16..(blk + 1) * k * 16).unwrap_or(&[]);
                 if let Some(c_block) = c_row.get_mut(col..col + 16) {
-                    crate::gemm_block::gemm_row_block16(
+                    crate::gemm_block::gemm_row_block16_dispatch(
                         a_row,
                         bt_block,
                         c_block,

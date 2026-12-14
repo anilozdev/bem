@@ -16,9 +16,54 @@
                       zero-allocation scratch (bit-identical)
 ```
 
-The Rust core is `std`-only with `#![forbid(unsafe_code)]` in every
-crate except `bem-ffi`, where `unsafe` is confined to converting
-caller pointers to slices (null/short pointers yield NaN, never UB).
+The Rust core is `std`-only. `bem-cli`, `bem-audit`, and `bem-bench`
+are `#![forbid(unsafe_code)]`. `bem-core` and `bem-elem` are
+`#![deny(unsafe_code)]` at the crate root. `unsafe` is confined to
+`bem-ffi` pointer-to-slice conversion (null or short pointers yield
+NaN, never UB), the `#[target_feature]` calls in `bem-elem`
+(`fma_dispatch.rs` and the `simd_*.rs` modules), and the
+`#[target_feature]` call in `bem-core`'s `gemm_block::isa`.
+
+### Runtime CPU dispatch (`bem-core/src/dispatch.rs`)
+
+Release wheels and crates are built without `-C target-feature`, so a
+`cfg(target_feature)` kernel was previously compiled out. The same
+kernels are now selected at runtime on x86_64. Detection is
+`is_x86_feature_detected!`, stored in an atomic after the first
+check. Tiers, each a superset of the ones below it:
+
+| Tier | `two_prod` | GEMM micro-kernel | Batch exp/ln/sin/cos/erf |
+|---|---|---|---|
+| Generic | Dekker split | width 4 | interleaved or scalar |
+| Fma | hardware FMA | width 4 | FMA-interleaved (erf) / scalar trig |
+| Avx2 | hardware FMA | width 16, AVX2 codegen | same as Fma |
+| Avx512 | hardware FMA | width 16, AVX-512 codegen | AVX-512 kernels |
+
+The AVX-512 tier requires AVX-512F, AVX-512DQ, AVX2, and FMA.
+`_mm512_cvtpd_epi64` is `vcvtpd2qq` and `_mm512_and_pd` is `vandps`;
+both are AVX-512DQ, so the `#[target_feature]` wrappers enable
+`avx512f,avx512dq,fma` and the detector checks those features. A
+function that only enables `avx512f` does not inline those intrinsics.
+
+When the crate is already compiled with the feature
+(`-C target-cpu=native` on x86_64), the query is a constant and does
+not load the atomic. AArch64 has no `target_feature = "fma"` cfg —
+that feature name is x86 — so the tier is the constant `Generic`
+(Dekker products, width-4 GEMM), which is what v0.3.0 compiled there.
+There is no atomic load.
+
+CI passes `--cfg bem_dispatch_tier="generic|fma|avx2|avx512"` to force
+one tier for a whole binary. The library does not read an environment
+variable. A baseline x86_64 test binary can force a tier on the
+current thread; that hook is `#[doc(hidden)]` and returns `None` when
+the tier was folded at compile time or the CPU cannot execute it.
+
+Dekker and FMA `two_prod` differ for subnormal error terms and for
+overflow products (`dd.rs`). Production callers do not reach those
+inputs, so every tier reproduces the same bits. Cached `OnceLock`
+tables are filled with the compile-time algorithm, which keeps them
+independent of which tier ran first. The Python mirror stays on the
+Dekker sequence; the arithmetic order did not change.
 
 ## Determinism contracts
 
@@ -40,12 +85,12 @@ identical bits for any thread count, SIMD width, or alignment.
 ### Transendentals (`bem-elem`)
 
 All functions evaluate in **double-double** arithmetic: an unevaluated
-pair `(hi, lo)` of binary64 numbers (~106-bit significand) using only
-error-free transformations (Knuth two-sum, Dekker splitting product).
-No operation depends on FMA availability or contraction, so results
-are bit-identical everywhere — and the identical operation sequence is
-mirrored in `python/bem_py/reference.py`, which Python executes with
-the same per-operation IEEE rounding.
+pair `(hi, lo)` of binary64 numbers (~106-bit significand) using
+error-free transformations (Knuth two-sum, and either a Dekker
+splitting product or an FMA error term). On the domains production
+callers reach, the two product forms match bit for bit, so results do
+not depend on which form the runtime tier selected. The Dekker
+sequence is mirrored in `python/bem_py/reference.py`.
 
 - **Constants are computed, not typed.** `ln2` comes from the atanh
   series at `1/3`; `π` from Machin's formula

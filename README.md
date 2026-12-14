@@ -16,7 +16,9 @@ The original design document is [`start-plan.md`](start-plan.md); the
 as-built architecture is in [`ARCHITECTURE.md`](ARCHITECTURE.md), and
 repo-specific gotchas for agents are in [`AGENTS.md`](AGENTS.md).
 Release history: [`CHANGELOG.md`](CHANGELOG.md). Current notes
-(v0.3.0): [`docs/RELEASE_NOTES_v0.3.0.md`](docs/RELEASE_NOTES_v0.3.0.md).
+(v0.4.0): [`docs/RELEASE_NOTES_v0.4.0.md`](docs/RELEASE_NOTES_v0.4.0.md).
+v0.3.0 notes:
+[`docs/RELEASE_NOTES_v0.3.0.md`](docs/RELEASE_NOTES_v0.3.0.md).
 v0.2.0 notes:
 [`docs/RELEASE_NOTES_v0.2.0.md`](docs/RELEASE_NOTES_v0.2.0.md).
 v0.1.0 notes:
@@ -105,6 +107,19 @@ cargo run --release -p bem-cli -- audit your_model.py
 ```
 
 On Windows (PowerShell): `$env:PYTHONPATH="python"; python tests\differential\run_differential.py`.
+
+## CPU dispatch
+
+A default `cargo build --release` (no `RUSTFLAGS`) detects FMA, AVX2,
+and AVX-512 at runtime and calls the existing bit-identical kernels:
+hardware-FMA `two_prod`, the width-16 GEMM micro-kernel, and the
+AVX-512 batch `exp` / `ln` / `sin` / `cos` / `erf` paths. The AVX-512
+tier also requires AVX-512DQ (`vcvtpd2qq`). Detection is cached in an
+atomic. Builds with `-C target-cpu=native` fold that choice to a
+constant. AArch64 has no `target_feature = "fma"` cfg, so it stays on
+the v0.3.0 Dekker / width-4 kernels, also as a constant. Output bits match the
+v0.3.0 fingerprint on every tier. Details are in
+[`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 ## Rust usage
 
