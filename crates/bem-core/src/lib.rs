@@ -2,15 +2,26 @@
 //!
 //! Provides an explicit FMA contract ([`ReductionMode`]) and a
 //! fixed-topology reduction tree whose result bits are invariant to SIMD
-//! width, thread count, and buffer alignment. No `unsafe` code.
+//! width, thread count, and buffer alignment. The crate is
+//! `#![deny(unsafe_code)]`. The only `unsafe` is the `target_feature`
+//! call that enters the width-16 GEMM kernel on a baseline x86_64
+//! build (`gemm_block`); it does not change the arithmetic.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+mod dispatch;
 mod fma;
 mod gemm_block;
 mod linalg;
 mod reduce;
 mod scratch;
+
+#[doc(hidden)]
+pub use dispatch::{
+    compile_time_tier, dispatch_is_runtime_selectable, effective_tier, force_tier_for_tests,
+    tier_supported_by_cpu, use_avx512_batch, use_avx512_gemm, use_fma, use_wide_gemm, DispatchTier,
+    DispatchTierGuard,
+};
 
 pub use fma::{mul_add_fused_f32, mul_add_fused_f64, mul_add_sep_f32, mul_add_sep_f64};
 pub use linalg::{

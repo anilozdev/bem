@@ -4,9 +4,32 @@ All notable changes to BitExact-Math (BEM) will be documented in this file.
 
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.3.0"`).
+The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.4.0"`).
 
 ## [Unreleased]
+
+## [0.4.0] - 2026-12-14
+
+### Changed
+
+- **Runtime CPU dispatch.** A default release build (no `RUSTFLAGS`)
+  detects FMA, AVX2, and AVX-512F+AVX-512DQ once (`is_x86_feature_detected!`,
+  cached in an atomic) and calls the existing bit-identical kernels:
+  hardware-FMA `two_prod`, the width-16 GEMM micro-kernel, and the
+  AVX-512 batch `exp` / `ln` / `sin` / `cos` / `erf` paths. Builds that
+  already enable the feature (`-C target-cpu=native`) constant-fold
+  the choice and do not load the atomic. AArch64 has no
+  `target_feature = "fma"` cfg, so it stays on the v0.3.0 Dekker /
+  width-4 kernels, also as a constant. CI forces a
+  tier with `--cfg bem_dispatch_tier="generic|fma|avx2|avx512"`; the
+  library does not read an environment variable. `bem-elem` now
+  depends on `bem-core` for that shared detector. `bem-core` is
+  `#![deny(unsafe_code)]` so the GEMM `#[target_feature]` call can
+  live in `gemm_block::isa`. No arithmetic change. Fingerprint
+  SHA-256 is still
+  `0a848b14f3b3a87091c4bed86ceabc6edf05b6691befcefa8e2da4658703d498`.
+- Workspace version is `0.4.0` in the root `Cargo.toml` and
+  `python/pyproject.toml`. Path dependencies match `0.4.0`.
 
 ### Documentation
 
@@ -14,8 +37,7 @@ The workspace version is declared in `Cargo.toml` (`workspace.package.version = 
   the [llms.txt](https://llmstxt.org/) proposal, and link them from
   the README. `scripts/check_llms_txt.py` checks that in-repo links in
   `llms.txt` name files that exist; CI runs it. The files are not
-  packaged into the crates or the Python wheel. No output bits change
-  and the version is unchanged.
+  packaged into the crates or the Python wheel.
 
 ## [0.3.0] - 2026-12-12
 

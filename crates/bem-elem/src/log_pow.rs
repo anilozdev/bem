@@ -42,8 +42,9 @@ pub(crate) fn odd_deriv_coeffs() -> &'static [DD] {
 /// leave a tail < 6e-33 in `P` — ~0.5 DD ulp, and ≤2e-33 absolute in
 /// `ln(m)` after the `2z` factor), with the derivative correction
 /// for `w.lo`.
-fn atanh_horner_two(z: DD) -> DD {
-    let w = z.mul(z);
+#[inline(always)]
+fn atanh_horner_two<const FMA: bool>(z: DD) -> DD {
+    let w = z.mul_at::<FMA>(z);
     let coeffs = odd_reciprocals();
     // Adaptive degree by w (tail < ~6e-33 in P at each bound).
     let aw = w.hi.abs();
@@ -60,13 +61,13 @@ fn atanh_horner_two(z: DD) -> DD {
     } else {
         20
     };
-    let p = DD::polyval_compensated_qts(coeffs.get(..deg).unwrap_or(&[]), w.hi);
+    let p = DD::polyval_compensated_qts_at::<FMA>(coeffs.get(..deg).unwrap_or(&[]), w.hi);
     let dp = DD::from_f64(crate::trig_series::polyval_f64(
         odd_deriv_coeffs().get(..deg - 1).unwrap_or(&[]),
         w.hi,
     ));
-    let p2 = p.add(dp.mul_f64(w.lo));
-    p2.mul(z).mul_f64(2.0)
+    let p2 = p.add(dp.mul_f64_at::<FMA>(w.lo));
+    p2.mul_at::<FMA>(z).mul_f64_at::<FMA>(2.0)
 }
 
 /// Geometric mantissa table for ln: grid points `2^(j/32)`,
@@ -95,12 +96,16 @@ pub(crate) fn ln_table() -> &'static LnTable {
         }
         for (idx, slot) in m1.iter_mut().enumerate() {
             let l = ln.get(idx).copied().unwrap_or(DD::ZERO);
-            *slot = crate::exp::exp_dd(l);
+            // Compile-time product, not the runtime tier: the table is
+            // process-global and must not depend on which tier first touched it.
+            *slot = crate::exp::exp_dd_impl::<{ cfg!(target_feature = "fma") }>(l);
         }
         let mut thresh = [0.0f64; 32];
         for (idx, slot) in thresh.iter_mut().enumerate() {
             let frac = (idx as i32 - 16) as f64 * 0.03125 + 0.015625;
-            *slot = crate::exp::exp_dd(ln2_dd().mul_f64(frac)).to_f64();
+            *slot =
+                crate::exp::exp_dd_impl::<{ cfg!(target_feature = "fma") }>(ln2_dd().mul_f64(frac))
+                    .to_f64();
         }
         let mut ln_hi = [0.0f64; 33];
         let mut ln_lo = [0.0f64; 33];
@@ -131,7 +136,13 @@ pub(crate) fn ln_table() -> &'static LnTable {
 }
 
 /// `ln(x)` in double-double for finite `x > 0`.
+#[inline(always)]
 pub(crate) fn ln_dd(x: DD) -> DD {
+    crate::fma_dispatch::ln_dd(x)
+}
+
+#[inline(always)]
+pub(crate) fn ln_dd_impl<const FMA: bool>(x: DD) -> DD {
     let mut d = x;
     let mut adj: i32 = 0;
     // Normalise subnormal hi (inputs are normally from_f64, so this loop
@@ -161,13 +172,21 @@ pub(crate) fn ln_dd(x: DD) -> DD {
     let idx = table.thresh.partition_point(|&t| m.hi >= t);
     let ln1 = table.ln.get(idx).copied().unwrap_or(DD::ZERO);
     let m1 = table.m1.get(idx).copied().unwrap_or(DD::ONE);
-    let z = m.sub(m1).div_compensated(m.add(m1));
-    atanh_horner_two(z).add(ln1).add(ln2_dd().mul_f64(e as f64))
+    let z = m.sub(m1).div_compensated_at::<FMA>(m.add(m1));
+    atanh_horner_two::<FMA>(z)
+        .add(ln1)
+        .add(ln2_dd().mul_f64_at::<FMA>(e as f64))
 }
 
 /// `log2(x)` in double-double for finite `x > 0`.
+#[inline(always)]
 pub(crate) fn log2_dd(x: DD) -> DD {
-    ln_dd(x).div(ln2_dd())
+    crate::fma_dispatch::log2_dd(x)
+}
+
+#[inline(always)]
+pub(crate) fn log2_dd_impl<const FMA: bool>(x: DD) -> DD {
+    ln_dd_impl::<FMA>(x).div_at::<FMA>(ln2_dd())
 }
 
 fn is_integer(y: f64) -> bool {

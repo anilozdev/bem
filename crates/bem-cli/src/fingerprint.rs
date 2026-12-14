@@ -457,4 +457,45 @@ mod tests {
         assert!(!written.contains(&b'\r'));
         let _ = std::fs::remove_file(&path);
     }
+
+    fn manifest_sha(manifest: &str) -> String {
+        let mut hasher = crate::sha256::Sha256::new();
+        hasher.update(manifest.as_bytes());
+        hasher.finalize_hex()
+    }
+
+    /// v0.3.0 canonical manifest. Every runtime tier must reproduce it.
+    const V030_MANIFEST_SHA256: &str =
+        "0a848b14f3b3a87091c4bed86ceabc6edf05b6691befcefa8e2da4658703d498";
+
+    #[test]
+    fn fingerprint_matches_v030_across_tiers() {
+        if !bem_core::dispatch_is_runtime_selectable() {
+            let digest = manifest_sha(&generate_manifest());
+            assert_eq!(
+                digest, V030_MANIFEST_SHA256,
+                "folded-tier manifest diverged from v0.3.0"
+            );
+            return;
+        }
+        let mut reference: Option<String> = None;
+        for tier in [
+            bem_core::DispatchTier::Generic,
+            bem_core::DispatchTier::Fma,
+            bem_core::DispatchTier::Avx2,
+            bem_core::DispatchTier::Avx512,
+        ] {
+            if !bem_core::tier_supported_by_cpu(tier) {
+                continue;
+            }
+            let _guard = bem_core::force_tier_for_tests(tier).expect("supported tier");
+            let manifest = generate_manifest();
+            let digest = manifest_sha(&manifest);
+            assert_eq!(digest, V030_MANIFEST_SHA256, "{tier:?} fingerprint");
+            match &reference {
+                None => reference = Some(manifest),
+                Some(expect) => assert_eq!(expect, &manifest, "{tier:?} manifest bytes"),
+            }
+        }
+    }
 }

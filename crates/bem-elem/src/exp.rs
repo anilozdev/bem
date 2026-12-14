@@ -63,7 +63,13 @@ pub(crate) fn turns_16384() -> &'static [DD; 16384] {
 /// < ~1e-34 at the tier bounds), corrected for the `r.lo` part
 /// by the exact factor `exp(r.lo) ~ 1 + r.lo` applied as a DD
 /// multiply-add. Total error is a few DD ulps.
+#[inline(always)]
 pub(crate) fn exp_series(r: DD) -> DD {
+    exp_series_at::<{ cfg!(target_feature = "fma") }>(r)
+}
+
+#[inline(always)]
+pub(crate) fn exp_series_at<const FMA: bool>(r: DD) -> DD {
     // Serial compensated Horner on all targets: measured faster than
     // split/Estrin forms (independent chains hide latency poorly at
     // these operation counts; throughput is flop-bound).
@@ -97,13 +103,24 @@ pub(crate) fn exp_series(r: DD) -> DD {
     } else {
         23
     };
-    let p = DD::polyval_compensated_qts(coeffs.get(..=deg).unwrap_or(&[]), r.hi);
-    p.add(p.mul_f64(r.lo))
+    let p = DD::polyval_compensated_qts_at::<FMA>(coeffs.get(..=deg).unwrap_or(&[]), r.hi);
+    p.add(p.mul_f64_at::<FMA>(r.lo))
 }
 
 /// `exp(x)` in double-double. Finite-input range is the full f64 range:
 /// results beyond f64 range saturate to `+inf`/`0` in DD form.
+///
+/// Picks the FMA or Dekker product at runtime on baseline x86_64 (see
+/// `fma_dispatch`). Cached tables call [`exp_dd_impl`] with the
+/// compile-time default so their bits stay on the build profile's
+/// historical algorithm.
+#[inline(always)]
 pub(crate) fn exp_dd(x: DD) -> DD {
+    crate::fma_dispatch::exp_dd(x)
+}
+
+#[inline(always)]
+pub(crate) fn exp_dd_impl<const FMA: bool>(x: DD) -> DD {
     if x.hi.is_nan() {
         return x;
     }
@@ -121,17 +138,25 @@ pub(crate) fn exp_dd(x: DD) -> DD {
     // Reduction modulo ln2/16384 (finer grid => shorter series);
     // the 16384th-turn remainder is restored from the table.
     let k16384 = crate::cody_waite::round_nearest_i64(x.hi * inv_ln2_dd().hi * 16384.0) as i32;
-    let r = x.sub(ln2_16384_dd().mul_f64(k16384 as f64));
+    let r = x.sub(ln2_16384_dd().mul_f64_at::<FMA>(k16384 as f64));
     let turn = turns_16384()
         .get(k16384.rem_euclid(16384) as usize)
         .copied()
         .unwrap_or(DD::ONE);
-    exp_series(r).mul(turn).scale_pow2(k16384.div_euclid(16384))
+    exp_series_at::<FMA>(r)
+        .mul_at::<FMA>(turn)
+        .scale_pow2(k16384.div_euclid(16384))
 }
 
 /// `expm1(x)` in double-double. Uses the direct series near zero so
 /// cancellation in `exp(x) - 1` never occurs where it matters.
+#[inline(always)]
 pub(crate) fn expm1_dd(x: DD) -> DD {
+    crate::fma_dispatch::expm1_dd(x)
+}
+
+#[inline(always)]
+pub(crate) fn expm1_dd_impl<const FMA: bool>(x: DD) -> DD {
     if x.hi.is_nan() {
         return x;
     }
@@ -148,17 +173,23 @@ pub(crate) fn expm1_dd(x: DD) -> DD {
         // expm1(x) = x * P(x), P = sum x^k/(k+1)! (compensated Horner
         // at x.hi, plus the exp(x)*x.lo correction for the lo part).
         let coeffs = factorial_reciprocals();
-        let p = DD::polyval_compensated(coeffs.get(1..29).unwrap_or(&[]), x.hi);
-        let main = p.mul_f64(x.hi);
-        let corr = main.add_f64(1.0).mul_f64(x.lo);
+        let p = DD::polyval_compensated_at::<FMA>(coeffs.get(1..29).unwrap_or(&[]), x.hi);
+        let main = p.mul_f64_at::<FMA>(x.hi);
+        let corr = main.add_f64(1.0).mul_f64_at::<FMA>(x.lo);
         main.add(corr)
     } else {
-        exp_dd(x).sub_f64(1.0)
+        exp_dd_impl::<FMA>(x).sub_f64(1.0)
     }
 }
 
 /// `exp2(x)` in double-double.
+#[inline(always)]
 pub(crate) fn exp2_dd(x: DD) -> DD {
+    crate::fma_dispatch::exp2_dd(x)
+}
+
+#[inline(always)]
+pub(crate) fn exp2_dd_impl<const FMA: bool>(x: DD) -> DD {
     if x.hi.is_nan() {
         return x;
     }
@@ -173,7 +204,7 @@ pub(crate) fn exp2_dd(x: DD) -> DD {
     }
     let k = x.hi.floor();
     let frac = x.sub_f64(k);
-    let e = exp_dd(frac.mul(ln2_dd()));
+    let e = exp_dd_impl::<FMA>(frac.mul_at::<FMA>(ln2_dd()));
     e.scale_pow2(k as i32)
 }
 

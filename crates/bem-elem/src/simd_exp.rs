@@ -2,8 +2,8 @@
 
 //! AVX-512 vectorized batch `exp` (isolated intrinsics module).
 //!
-//! This is the sole `unsafe` module in `bem-elem` (crate root is
-//! `#![deny(unsafe_code)]`; this module is explicitly allowed).
+//! Crate root is `#![deny(unsafe_code)]`; this module is explicitly
+//! allowed, as are the other `simd_*.rs` modules and `fma_dispatch`.
 //! Eight independent compensated-Horner evaluations are packed
 //! lane-wise into `__m512d` registers: every arithmetic step is the
 //! elementwise equivalent of the scalar DD sequence (two_prod via
@@ -14,15 +14,13 @@
 
 use crate::dd::{inv_ln2_dd, DD};
 use crate::exp::{exp_f64, factorial_reciprocals, ln2_16384_dd, turns_16384};
-#[cfg(target_feature = "avx512f")]
 use std::arch::x86_64::{
     __m512d, __m512i, _mm512_add_pd, _mm512_cvtepi64_pd, _mm512_cvtpd_epi64, _mm512_fmadd_pd,
     _mm512_loadu_pd, _mm512_mul_pd, _mm512_scalef_pd, _mm512_set1_pd, _mm512_srai_epi64,
     _mm512_storeu_pd, _mm512_storeu_si512, _mm512_sub_pd,
 };
 
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 pub(crate) unsafe fn two_sum512(a: __m512d, b: __m512d) -> (__m512d, __m512d) {
     let s = _mm512_add_pd(a, b);
     let bb = _mm512_sub_pd(s, a);
@@ -30,16 +28,14 @@ pub(crate) unsafe fn two_sum512(a: __m512d, b: __m512d) -> (__m512d, __m512d) {
     (s, e)
 }
 
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 pub(crate) unsafe fn quick_two_sum512(a: __m512d, b: __m512d) -> (__m512d, __m512d) {
     let s = _mm512_add_pd(a, b);
     let e = _mm512_sub_pd(b, _mm512_sub_pd(s, a));
     (s, e)
 }
 
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 pub(crate) unsafe fn two_prod512(a: __m512d, b: __m512d) -> (__m512d, __m512d) {
     let p = _mm512_mul_pd(a, b);
     // e = fl(a*b - p) via FMA, exactly like scalar mul_add(a, b, -p)
@@ -48,8 +44,7 @@ pub(crate) unsafe fn two_prod512(a: __m512d, b: __m512d) -> (__m512d, __m512d) {
     (p, e)
 }
 
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 pub(crate) unsafe fn dd_add512(
     a_hi: __m512d,
     a_lo: __m512d,
@@ -64,8 +59,7 @@ pub(crate) unsafe fn dd_add512(
     quick_two_sum512(s, e)
 }
 
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 pub(crate) unsafe fn dd_mul_f64_512(hi: __m512d, lo: __m512d, b: __m512d) -> (__m512d, __m512d) {
     let (p, e0) = two_prod512(hi, b);
     let e = _mm512_add_pd(e0, _mm512_mul_pd(lo, b));
@@ -76,8 +70,7 @@ pub(crate) unsafe fn dd_mul_f64_512(hi: __m512d, lo: __m512d, b: __m512d) -> (__
 /// mirroring scalar `exp_dd` operation sequences (ln2/16384 grid,
 /// degree-4 compensated series, turn table, power-of-two scale).
 /// Used by batch exp (lo = 0) and by batch erf for `exp(-z)`.
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 pub(crate) unsafe fn exp8_dd512(
     x_hi: __m512d,
     x_lo: __m512d,
@@ -151,8 +144,7 @@ pub(crate) unsafe fn exp8_dd512(
 /// Vectorized batch exp over full 8-element chunks; the trailing
 /// remainder (< 8 elements) is computed scalar-wise by the caller
 /// contract of this helper (it handles only full chunks).
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 unsafe fn exp8_avx512(inputs: &[f64], out: &mut [f64]) {
     let ln2_16384 = ln2_16384_dd();
     let inv16384_hi = inv_ln2_dd().hi * 16384.0;
@@ -195,8 +187,7 @@ unsafe fn exp8_avx512(inputs: &[f64], out: &mut [f64]) {
 }
 
 /// DD × DD multiply, vectorized (mirrors `DD::mul` operation order).
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 pub(crate) unsafe fn dd_mul512(
     a_hi: __m512d,
     a_lo: __m512d,
@@ -211,8 +202,7 @@ pub(crate) unsafe fn dd_mul512(
 
 /// Compensated Horner evaluation over packed lanes (mirrors
 /// `DD::polyval_compensated` operation order per lane).
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 pub(crate) unsafe fn polyval_compensated512(coeffs: &[DD], x: __m512d) -> (__m512d, __m512d) {
     let top = coeffs.last().copied().unwrap_or(DD::ONE);
     let mut p = _mm512_set1_pd(top.hi);
@@ -233,8 +223,7 @@ pub(crate) unsafe fn polyval_compensated512(coeffs: &[DD], x: __m512d) -> (__m51
 /// multiplied by a `lo` part (~2⁻⁵³ relative), so a few-ulp f64
 /// error contributes ≲2⁻¹⁰⁰ relative — at a fraction of the
 /// compensated evaluation's cost.
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 pub(crate) unsafe fn polyval_f64_512(coeffs: &[DD], x: __m512d) -> __m512d {
     let top = coeffs.last().copied().unwrap_or(DD::ONE);
     let mut p = _mm512_set1_pd(top.hi);
@@ -245,7 +234,6 @@ pub(crate) unsafe fn polyval_f64_512(coeffs: &[DD], x: __m512d) -> __m512d {
 }
 
 /// Batch exp entry point used on AVX-512 targets.
-#[cfg(target_feature = "avx512f")]
 pub(crate) fn exp_f64_batch_avx512(inputs: &[f64], out: &mut [f64]) {
     debug_assert_eq!(inputs.len(), out.len());
     unsafe { exp8_avx512(inputs, out) }

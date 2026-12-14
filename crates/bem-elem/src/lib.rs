@@ -6,8 +6,11 @@
 //! the hardware operation be correctly rounded. Slice `logsumexp`,
 //! `softmax`, and `log_softmax` sum shifted exponentials in
 //! double-double on the fixed 64-leaf reduction tree (`softmax.rs`).
-//! The crate is `#![deny(unsafe_code)]` except for the isolated,
-//! auditable AVX-512 intrinsics modules.
+//! The crate is `#![deny(unsafe_code)]` except for the isolated
+//! AVX-512 intrinsics modules and `fma_dispatch` (the
+//! `#[target_feature]` calls). Which kernel runs is a runtime tier
+//! on baseline x86_64 (`bem-core` dispatch); the arithmetic is the
+//! same as the v0.3.0 compile-time kernels.
 
 #![deny(unsafe_code)]
 
@@ -19,20 +22,23 @@ mod cody_waite;
 mod dd;
 #[cfg(test)]
 mod dd_parity_tests;
+#[cfg(test)]
+mod dispatch_tests;
 mod erf;
 mod exp;
+mod fma_dispatch;
 mod ln_batch;
 mod log_pow;
 mod payne_fixed;
-#[cfg(target_feature = "avx512f")]
+#[cfg(target_arch = "x86_64")]
 mod simd_erf;
-#[cfg(target_feature = "avx512f")]
+#[cfg(target_arch = "x86_64")]
 mod simd_exp;
-#[cfg(target_feature = "avx512f")]
+#[cfg(target_arch = "x86_64")]
 mod simd_ln;
-#[cfg(target_feature = "avx512f")]
+#[cfg(target_arch = "x86_64")]
 mod simd_payne;
-#[cfg(target_feature = "avx512f")]
+#[cfg(target_arch = "x86_64")]
 mod simd_trig;
 mod softmax;
 mod trig;

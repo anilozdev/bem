@@ -27,7 +27,6 @@
 use crate::cody_waite::{pi2_limbs26, two_over_pi_scaled192};
 use crate::dd::mul_pow2;
 use crate::simd_exp::{quick_two_sum512, two_sum512};
-#[cfg(target_feature = "avx512f")]
 use std::arch::x86_64::{
     __m512d, _mm512_add_pd, _mm512_loadu_pd, _mm512_mul_pd, _mm512_set1_pd, _mm512_sub_pd,
 };
@@ -39,8 +38,7 @@ const MAX_E: i32 = 127;
 /// Smallest exponent handled here (Cody–Waite covers `|x| ≤ 2^20`).
 const MIN_E: i32 = 20;
 
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 unsafe fn dd_add_f64_512(hi: __m512d, lo: __m512d, b: __m512d) -> (__m512d, __m512d) {
     let (s, e0) = two_sum512(hi, b);
     let e = _mm512_add_pd(e0, lo);
@@ -49,7 +47,6 @@ unsafe fn dd_add_f64_512(hi: __m512d, lo: __m512d, b: __m512d) -> (__m512d, __m5
 
 /// Extract `count` (≤ 64) bits of the little-endian limb array
 /// starting at bit `start`.
-#[cfg(target_feature = "avx512f")]
 fn bits_at(p: &[u64; 4], start: usize, count: usize) -> u64 {
     let word = start / 64;
     let offset = start % 64;
@@ -66,7 +63,6 @@ fn bits_at(p: &[u64; 4], start: usize, count: usize) -> u64 {
 }
 
 /// Add `val` into the 4-limb accumulator at limb `idx`, propagating carry.
-#[cfg(target_feature = "avx512f")]
 fn add_at(p: &mut [u64; 4], mut idx: usize, mut val: u64) {
     while val != 0 && idx < 4 {
         match p.get_mut(idx) {
@@ -83,7 +79,6 @@ fn add_at(p: &mut [u64; 4], mut idx: usize, mut val: u64) {
 
 /// Exact quotient `k = round(|x| · 2/π)` for one lane, or `None`
 /// outside the domain / near the `.5` boundary. Returns `(k, e)`.
-#[cfg(target_feature = "avx512f")]
 fn large_quotient(x_abs: f64) -> Option<(u128, i32)> {
     let bits = x_abs.to_bits();
     let e = (((bits >> 52) & 0x7ff) as i32) - 1023;
@@ -120,8 +115,7 @@ fn large_quotient(x_abs: f64) -> Option<(u128, i32)> {
 /// Vectorized large-argument reduction of packed `|x|` lanes.
 /// Returns `(r_hi, r_lo, q_mod4, ok)` packed/vector + per-lane
 /// arrays; lanes with `ok == false` must use the scalar path.
-#[cfg(target_feature = "avx512f")]
-#[target_feature(enable = "avx512f,fma")]
+#[target_feature(enable = "avx512f,avx512dq,fma")]
 pub(crate) unsafe fn large_reduce512(
     x_abs: __m512d,
     inp: &[f64; 8],

@@ -18,11 +18,9 @@ pub(crate) struct DD {
     pub lo: f64,
 }
 
-#[cfg(any(not(target_feature = "fma"), test))]
 const SPLITTER: f64 = 134_217_729.0; // 2^27 + 1
 
-#[cfg(any(not(target_feature = "fma"), test))]
-#[inline]
+#[inline(always)]
 fn split(a: f64) -> (f64, f64) {
     let c = SPLITTER * a;
     let hi = c - (c - a);
@@ -68,8 +66,7 @@ fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
 ///   ±0 sign difference on a zero error term. Neither regime is
 ///   reachable from production callers' bounded ranges with
 ///   operands that keep the product normal.
-#[cfg(any(target_feature = "fma", test))]
-#[inline]
+#[inline(always)]
 pub(crate) fn two_prod_fma(a: f64, b: f64) -> (f64, f64) {
     let p = a * b;
     (p, a.mul_add(b, -p))
@@ -82,8 +79,7 @@ pub(crate) fn two_prod_fma(a: f64, b: f64) -> (f64, f64) {
 /// rescaled by 2^28 per scaled operand — identical significands,
 /// so the Dekker identities carry over and the result matches the
 /// FMA form (up to the documented subnormal error-term ulp).
-#[cfg(any(not(target_feature = "fma"), test))]
-#[inline]
+#[inline(always)]
 pub(crate) fn two_prod_dekker(a: f64, b: f64) -> (f64, f64) {
     let p = a * b;
     if p.is_finite() && ((SPLITTER * a).is_infinite() || (SPLITTER * b).is_infinite()) {
@@ -109,16 +105,29 @@ pub(crate) fn two_prod_dekker(a: f64, b: f64) -> (f64, f64) {
     (p, e)
 }
 
-#[inline]
-pub(crate) fn two_prod(a: f64, b: f64) -> (f64, f64) {
-    #[cfg(target_feature = "fma")]
-    {
+/// `FMA = true` selects the fused error term. The monomorphization is
+/// compiled into a `#[target_feature(enable = "fma")]` caller (or a
+/// crate already built with FMA) so `mul_add` is a hardware instruction.
+/// `FMA = false` is Dekker splitting. Callers that omit the const use
+/// the crate's compile-time default, which is what cached tables use,
+/// so table bits stay on the v0.3.0 algorithm for that build profile.
+#[inline(always)]
+pub(crate) fn two_prod_select<const FMA: bool>(a: f64, b: f64) -> (f64, f64) {
+    if FMA {
         two_prod_fma(a, b)
-    }
-    #[cfg(not(target_feature = "fma"))]
-    {
+    } else {
         two_prod_dekker(a, b)
     }
+}
+
+/// Compile-time product. Hot kernels call [`two_prod_select`] with an
+/// explicit const so a `#[target_feature]` wrapper can inline hardware
+/// FMA. This entry stays on the build profile's algorithm (Dekker unless
+/// the crate was compiled with `fma`).
+#[inline(always)]
+#[allow(dead_code)]
+pub(crate) fn two_prod(a: f64, b: f64) -> (f64, f64) {
+    two_prod_select::<{ cfg!(target_feature = "fma") }>(a, b)
 }
 
 /// Multiply a finite `f64` by `2^k` in chunks, so intermediate results do
@@ -234,9 +243,14 @@ impl DD {
         self.add_f64(-b)
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn mul(self, o: DD) -> DD {
-        let (p, e) = two_prod(self.hi, o.hi);
+        self.mul_at::<{ cfg!(target_feature = "fma") }>(o)
+    }
+
+    #[inline(always)]
+    pub fn mul_at<const FMA: bool>(self, o: DD) -> DD {
+        let (p, e) = two_prod_select::<FMA>(self.hi, o.hi);
         if p.is_infinite() {
             // Overflowed product: (inf, 0) so to_f64 yields ±inf
             // instead of NaN from inf + (lo = inf/NaN).
@@ -247,9 +261,14 @@ impl DD {
         DD { hi, lo }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn mul_f64(self, b: f64) -> DD {
-        let (p, e) = two_prod(self.hi, b);
+        self.mul_f64_at::<{ cfg!(target_feature = "fma") }>(b)
+    }
+
+    #[inline(always)]
+    pub fn mul_f64_at<const FMA: bool>(self, b: f64) -> DD {
+        let (p, e) = two_prod_select::<FMA>(self.hi, b);
         if p.is_infinite() {
             return DD { hi: p, lo: 0.0 };
         }
@@ -258,22 +277,34 @@ impl DD {
         DD { hi, lo }
     }
 
+    #[inline(always)]
     pub fn div(self, o: DD) -> DD {
+        self.div_at::<{ cfg!(target_feature = "fma") }>(o)
+    }
+
+    #[inline(always)]
+    pub fn div_at<const FMA: bool>(self, o: DD) -> DD {
         let q1 = self.hi / o.hi;
-        let r = self.sub(o.mul_f64(q1));
+        let r = self.sub(o.mul_f64_at::<FMA>(q1));
         let q2 = r.hi / o.hi;
-        let r = r.sub(o.mul_f64(q2));
+        let r = r.sub(o.mul_f64_at::<FMA>(q2));
         let q3 = r.hi / o.hi;
         let (s, e) = quick_two_sum(q1, q2);
         let (hi, lo) = quick_two_sum(s, e + q3);
         DD { hi, lo }
     }
 
+    #[inline(always)]
     pub fn div_f64(self, b: f64) -> DD {
+        self.div_f64_at::<{ cfg!(target_feature = "fma") }>(b)
+    }
+
+    #[inline(always)]
+    pub fn div_f64_at<const FMA: bool>(self, b: f64) -> DD {
         let q1 = self.hi / b;
-        let r = self.sub(DD::from_f64(b).mul_f64(q1));
+        let r = self.sub(DD::from_f64(b).mul_f64_at::<FMA>(q1));
         let q2 = r.hi / b;
-        let r = r.sub(DD::from_f64(b).mul_f64(q2));
+        let r = r.sub(DD::from_f64(b).mul_f64_at::<FMA>(q2));
         let q3 = r.hi / b;
         let (s, e) = quick_two_sum(q1, q2);
         let (hi, lo) = quick_two_sum(s, e + q3);
@@ -287,12 +318,21 @@ impl DD {
     /// rounding error into a single f64 error word `e`. The result is
     /// accurate to ~2^-100 relative — DD-class accuracy at roughly
     /// half the operation count of DD multiply-add steps.
+    /// This entry uses the compile-time product; dispatched kernels
+    /// call [`DD::polyval_compensated_at`].
+    #[inline(always)]
+    #[allow(dead_code)]
     pub(crate) fn polyval_compensated(coeffs: &[DD], x: f64) -> DD {
+        DD::polyval_compensated_at::<{ cfg!(target_feature = "fma") }>(coeffs, x)
+    }
+
+    #[inline(always)]
+    pub(crate) fn polyval_compensated_at<const FMA: bool>(coeffs: &[DD], x: f64) -> DD {
         let top = coeffs.last().copied().unwrap_or(DD::ONE);
         let mut p = top.hi;
         let mut e = top.lo;
         for coeff in coeffs.iter().rev().skip(1) {
-            let (prod, pi_err) = two_prod(p, x);
+            let (prod, pi_err) = two_prod_select::<FMA>(p, x);
             let (sum, sigma) = two_sum(prod, coeff.hi);
             e = e * x + pi_err;
             e = e + sigma + coeff.lo;
@@ -310,12 +350,21 @@ impl DD {
     /// coefficient ratio. Quick two-sum then returns the
     /// identical exact `(sum, sigma)` as Knuth two-sum at
     /// 3 flops instead of 6, with no branch.
+    /// This entry uses the compile-time product; dispatched kernels
+    /// call [`DD::polyval_compensated_qts_at`].
+    #[inline(always)]
+    #[allow(dead_code)]
     pub(crate) fn polyval_compensated_qts(coeffs: &[DD], x: f64) -> DD {
+        DD::polyval_compensated_qts_at::<{ cfg!(target_feature = "fma") }>(coeffs, x)
+    }
+
+    #[inline(always)]
+    pub(crate) fn polyval_compensated_qts_at<const FMA: bool>(coeffs: &[DD], x: f64) -> DD {
         let top = coeffs.last().copied().unwrap_or(DD::ONE);
         let mut p = top.hi;
         let mut e = top.lo;
         for coeff in coeffs.iter().rev().skip(1) {
-            let (prod, pi_err) = two_prod(p, x);
+            let (prod, pi_err) = two_prod_select::<FMA>(p, x);
             let (sum, sigma) = quick_two_sum(coeff.hi, prod);
             e = e * x + pi_err;
             e = e + sigma + coeff.lo;
@@ -329,9 +378,18 @@ impl DD {
     /// error terms, then `q2` from the residual. Accurate to a few DD
     /// ulps (vs ~1 for the three-round `div`) at roughly half the
     /// operation count — used for `ln`'s `(m-1)/(m+1)` quotient.
+    /// Compile-time two-round division. The dispatched kernels call
+    /// [`DD::div_compensated_at`].
+    #[inline(always)]
+    #[allow(dead_code)]
     pub(crate) fn div_compensated(self, o: DD) -> DD {
+        self.div_compensated_at::<{ cfg!(target_feature = "fma") }>(o)
+    }
+
+    #[inline(always)]
+    pub(crate) fn div_compensated_at<const FMA: bool>(self, o: DD) -> DD {
         let q1 = self.hi / o.hi;
-        let (p, e) = two_prod(q1, o.hi);
+        let (p, e) = two_prod_select::<FMA>(q1, o.hi);
         let (s, es) = two_sum(self.hi, -p);
         let r_lo = ((self.lo - e) - q1 * o.lo) + es;
         let r = DD::new(s, r_lo);

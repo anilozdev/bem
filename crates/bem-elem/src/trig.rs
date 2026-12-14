@@ -12,7 +12,6 @@
 use crate::bigint::{pi_scaled, scaled_to_dd, BigUint};
 use crate::cody_waite;
 use crate::dd::DD;
-use crate::exp::{exp_dd, expm1_dd};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -90,12 +89,14 @@ pub(crate) fn reduce_pi2_payne_hanek_slow(x: f64) -> (DD, u64) {
     (scaled_to_dd(&r, false, w), q.low_u64() & 3)
 }
 
-fn sin_series(r: DD) -> DD {
-    crate::trig_series::sin_series_compensated(r)
+#[inline(always)]
+fn sin_series<const FMA: bool>(r: DD) -> DD {
+    crate::trig_series::sin_series_compensated::<FMA>(r)
 }
 
-fn cos_series(r: DD) -> DD {
-    crate::trig_series::cos_series_compensated(r)
+#[inline(always)]
+fn cos_series<const FMA: bool>(r: DD) -> DD {
+    crate::trig_series::cos_series_compensated::<FMA>(r)
 }
 
 /// Shared kernel: `(sin, cos)` of the original non-negative argument
@@ -103,8 +104,8 @@ fn cos_series(r: DD) -> DD {
 /// Test-only since `sin_dd`/`cos_dd` evaluate just the needed series.
 #[cfg(test)]
 pub(crate) fn trig_pair_from_reduction(r: DD, q: u64) -> (DD, DD) {
-    let s = sin_series(r);
-    let c = cos_series(r);
+    let s = sin_series::<{ cfg!(target_feature = "fma") }>(r);
+    let c = cos_series::<{ cfg!(target_feature = "fma") }>(r);
     match q {
         0 => (s, c),
         1 => (c, s.neg()),
@@ -115,14 +116,20 @@ pub(crate) fn trig_pair_from_reduction(r: DD, q: u64) -> (DD, DD) {
 
 /// `sin(x)` in double-double for finite f64 `x` (fast reduction path).
 /// Evaluates only the series the quadrant actually needs.
+#[inline(always)]
 pub(crate) fn sin_dd(x: f64) -> DD {
+    crate::fma_dispatch::sin_dd(x)
+}
+
+#[inline(always)]
+pub(crate) fn sin_dd_impl<const FMA: bool>(x: f64) -> DD {
     let sign = x.is_sign_negative();
     let (r, q) = reduce_pi2(x.abs());
     let v = match q {
-        0 => sin_series(r),
-        1 => cos_series(r),
-        2 => sin_series(r).neg(),
-        _ => cos_series(r).neg(),
+        0 => sin_series::<FMA>(r),
+        1 => cos_series::<FMA>(r),
+        2 => sin_series::<FMA>(r).neg(),
+        _ => cos_series::<FMA>(r).neg(),
     };
     if sign {
         v.neg()
@@ -147,13 +154,19 @@ pub(crate) fn sin_dd_payne_hanek(x: f64) -> DD {
 
 /// `cos(x)` in double-double for finite f64 `x` (fast reduction path).
 /// Evaluates only the series the quadrant actually needs.
+#[inline(always)]
 pub(crate) fn cos_dd(x: f64) -> DD {
+    crate::fma_dispatch::cos_dd(x)
+}
+
+#[inline(always)]
+pub(crate) fn cos_dd_impl<const FMA: bool>(x: f64) -> DD {
     let (r, q) = reduce_pi2(x.abs());
     match q {
-        0 => cos_series(r),
-        1 => sin_series(r).neg(),
-        2 => cos_series(r).neg(),
-        _ => sin_series(r),
+        0 => cos_series::<FMA>(r),
+        1 => sin_series::<FMA>(r).neg(),
+        2 => cos_series::<FMA>(r).neg(),
+        _ => sin_series::<FMA>(r),
     }
 }
 
@@ -165,7 +178,13 @@ pub(crate) fn cos_dd_payne_hanek(x: f64) -> DD {
 }
 
 /// `tanh(x)` in double-double.
+#[inline(always)]
 pub(crate) fn tanh_dd(x: DD) -> DD {
+    crate::fma_dispatch::tanh_dd(x)
+}
+
+#[inline(always)]
+pub(crate) fn tanh_dd_impl<const FMA: bool>(x: DD) -> DD {
     if x.hi > 20.0 {
         return DD::ONE;
     }
@@ -174,11 +193,11 @@ pub(crate) fn tanh_dd(x: DD) -> DD {
     }
     if x.hi.abs() < 0.5 {
         // tanh(x) = expm1(2x) / (expm1(2x) + 2): no cancellation.
-        let e = expm1_dd(x.mul_f64(2.0));
-        e.div_compensated(e.add_f64(2.0))
+        let e = crate::exp::expm1_dd_impl::<FMA>(x.mul_f64_at::<FMA>(2.0));
+        e.div_compensated_at::<FMA>(e.add_f64(2.0))
     } else {
-        let e = exp_dd(x.mul_f64(2.0));
-        e.sub_f64(1.0).div_compensated(e.add_f64(1.0))
+        let e = crate::exp::exp_dd_impl::<FMA>(x.mul_f64_at::<FMA>(2.0));
+        e.sub_f64(1.0).div_compensated_at::<FMA>(e.add_f64(1.0))
     }
 }
 

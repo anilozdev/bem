@@ -17,4 +17,7 @@ name = "bem_core"
 path = "src/lib.rs"
 
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(bem_dispatch_tier, values("generic", "fma", "avx2", "avx512"))',
+] }

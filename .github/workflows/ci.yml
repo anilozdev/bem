@@ -121,8 +121,58 @@ jobs:
           path: fingerprint-${{ matrix.name }}.txt
           if-no-files-found: error
 
+  # One binary per tier, same runner family. A tier the CPU cannot
+  # execute is skipped and uploads nothing (forcing it would SIGILL).
+  # verify-parity compares every fingerprint that was uploaded,
+  # including these, to the linux-x86_64 reference.
+  dispatch-tiers:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tier: [generic, fma, avx2, avx512]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: release tests and fingerprint for this tier
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags="$(grep -m1 '^flags' /proc/cpuinfo || true)"
+          has() { echo "$flags" | grep -Eq "(^| )$1( |$)"; }
+          tier="${{ matrix.tier }}"
+          ok=0
+          case "$tier" in
+            generic) ok=1 ;;
+            fma) if has fma; then ok=1; fi ;;
+            avx2) if has fma && has avx2; then ok=1; fi ;;
+            avx512)
+              if has fma && has avx2 && has avx512f && has avx512dq; then
+                ok=1
+              fi
+              ;;
+          esac
+          echo "tier=$tier"
+          echo "$flags" | tr ' ' '\n' | grep -E '^(fma|avx|avx2|avx512f|avx512dq)$' || true
+          if [ "$ok" != 1 ]; then
+            echo "SKIP: runner cannot execute dispatch tier $tier"
+            exit 0
+          fi
+          # Not an environment variable the library reads. The cfg
+          # wins over runtime detection for this whole build.
+          export RUSTFLAGS="--cfg bem_dispatch_tier=\"${tier}\""
+          cargo test --workspace --release
+          cargo run --release -p bem-cli -- fingerprint --out "fingerprint-tier-${tier}.txt"
+      - name: upload tier fingerprint
+        if: hashFiles(format('fingerprint-tier-{0}.txt', matrix.tier)) != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: fingerprint-tier-${{ matrix.tier }}
+          path: fingerprint-tier-${{ matrix.tier }}.txt
+          if-no-files-found: error
+
   verify-parity:
-    needs: [cross-platform-verify]
+    needs: [cross-platform-verify, dispatch-tiers]
     runs-on: ubuntu-latest
     steps:
       - name: download all fingerprints

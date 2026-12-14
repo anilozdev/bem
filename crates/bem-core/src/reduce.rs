@@ -26,48 +26,60 @@ pub(crate) trait Red: Copy + Send + Sync {
 }
 
 impl Red for f32 {
+    #[inline(always)]
     fn zero() -> Self {
         0.0
     }
+    #[inline(always)]
     fn one() -> Self {
         1.0
     }
+    #[inline(always)]
     fn mac(self, other: Self, acc: Self, mode: ReductionMode) -> Self {
         match mode {
             ReductionMode::StrictSep => mul_add_sep_f32(self, other, acc),
             ReductionMode::StrictFma => mul_add_fused_f32(self, other, acc),
         }
     }
+    #[inline(always)]
     fn mac_sep(self, other: Self, acc: Self) -> Self {
         mul_add_sep_f32(self, other, acc)
     }
+    #[inline(always)]
     fn mac_fma(self, other: Self, acc: Self) -> Self {
         mul_add_fused_f32(self, other, acc)
     }
+    #[inline(always)]
     fn add(self, other: Self) -> Self {
         self + other
     }
 }
 
 impl Red for f64 {
+    #[inline(always)]
     fn zero() -> Self {
         0.0
     }
+    #[inline(always)]
     fn one() -> Self {
         1.0
     }
+    #[inline(always)]
     fn mac(self, other: Self, acc: Self, mode: ReductionMode) -> Self {
         match mode {
             ReductionMode::StrictSep => mul_add_sep_f64(self, other, acc),
             ReductionMode::StrictFma => mul_add_fused_f64(self, other, acc),
         }
     }
+    #[inline(always)]
     fn mac_sep(self, other: Self, acc: Self) -> Self {
         mul_add_sep_f64(self, other, acc)
     }
+    #[inline(always)]
     fn mac_fma(self, other: Self, acc: Self) -> Self {
         mul_add_fused_f64(self, other, acc)
     }
+    #[inline(always)]
     fn add(self, other: Self) -> Self {
         self + other
     }
