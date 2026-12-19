@@ -4,9 +4,39 @@ All notable changes to BitExact-Math (BEM) will be documented in this file.
 
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.4.0"`).
+The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.5.0"`).
 
 ## [Unreleased]
+
+## [0.5.0] - 2026-12-19
+
+### Changed
+
+- **Batched double-double `exp` in `logsumexp` / `softmax` /
+  `log_softmax`.** Shifted exponentials are evaluated four lanes at a
+  time with the same reduction, series, turn table, and `mul_pow2`
+  scale as scalar `exp_dd`, including the runtime FMA/Dekker product.
+  Special lanes (`v == m` → exact `(1, 0)`, non-finite → `(0, 0)`)
+  stay on the scalar exits. The AVX-512 `exp8_dd512` core is not used
+  here: it matches scalar `exp_dd` after `to_f64`, but the DD `lo`
+  limb can differ, and these kernels keep the pair. Accumulation
+  stays on the 64-element leaf / 4-lane `(l0+l1)+(l2+l3)` /
+  adjacent-pair tree. Per-output `e.div(sum).to_f64()` stays scalar
+  so the compile-time `DD::div` product is unchanged.
+- **Fewer per-call allocations.** `softmax` / `log_softmax` no longer
+  copy `x` solely for aliasing: every read of `x` finishes before the
+  first store, or the `+∞` mask is snapshotted. f32 kernels promote
+  in 64-element stack tiles. Shifted exponentials and leaf partials
+  reuse thread-local scratch. Output bits are unchanged. Fingerprint
+  SHA-256 is still
+  `0a848b14f3b3a87091c4bed86ceabc6edf05b6691befcefa8e2da4658703d498`.
+- Workspace version is `0.5.0` in the root `Cargo.toml` and
+  `python/pyproject.toml`. Path dependencies match `0.5.0`.
+
+### Added
+
+- `bem-bench` scenarios for `logsumexp`, `softmax`, and `log_softmax`
+  (`f32` and `f64`; `n = 64, 1024, 4096, 65536`).
 
 ## [0.4.0] - 2026-12-14
 

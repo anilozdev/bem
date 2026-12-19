@@ -99,6 +99,100 @@ pub fn exp_f64_batch(inputs: &[f64], out: &mut [f64]) {
     exp_batch4_chunks(inputs, out);
 }
 
+/// Four-wide interleaved `exp_dd` on double-double arguments.
+/// Each lane follows `exp_dd_impl` (same reduction, series, turn
+/// table, and `mul_pow2` scale), so the returned pairs match scalar
+/// `exp_dd` bit for bit. Specials (`NaN`, `> 710`, `< -750`) take
+/// the scalar exits.
+#[inline(always)]
+pub(crate) fn exp_dd_batch4<const FMA: bool>(args: [DD; 4]) -> [DD; 4] {
+    let ln2_16384 = ln2_16384_dd();
+    let turns = turns_16384();
+    let inv_hi = inv_ln2_dd().hi;
+    let mut special = [false; 4];
+    let mut out = [DD::ZERO; 4];
+    let mut ks = [0i32; 4];
+    let mut rs = [DD::ZERO; 4];
+    for lane in 0..4 {
+        let x = args.get(lane).copied().unwrap_or(DD::ZERO);
+        if x.hi.is_nan() {
+            if let Some(slot) = special.get_mut(lane) {
+                *slot = true;
+            }
+            if let Some(slot) = out.get_mut(lane) {
+                *slot = x;
+            }
+            continue;
+        }
+        if x.hi > 710.0 {
+            if let Some(slot) = special.get_mut(lane) {
+                *slot = true;
+            }
+            if let Some(slot) = out.get_mut(lane) {
+                *slot = DD {
+                    hi: f64::INFINITY,
+                    lo: 0.0,
+                };
+            }
+            continue;
+        }
+        if x.hi < -750.0 {
+            if let Some(slot) = special.get_mut(lane) {
+                *slot = true;
+            }
+            continue;
+        }
+        let k = crate::cody_waite::round_nearest_i64(x.hi * inv_hi * 16384.0) as i32;
+        let r = x.sub(ln2_16384.mul_f64_at::<FMA>(k as f64));
+        if let Some(slot) = ks.get_mut(lane) {
+            *slot = k;
+        }
+        if let Some(slot) = rs.get_mut(lane) {
+            *slot = r;
+        }
+    }
+    for lane in 0..4 {
+        if special.get(lane).copied().unwrap_or(true) {
+            continue;
+        }
+        let r = rs.get(lane).copied().unwrap_or(DD::ZERO);
+        let k = ks.get(lane).copied().unwrap_or(0);
+        let turn = turns
+            .get(k.rem_euclid(16384) as usize)
+            .copied()
+            .unwrap_or(DD::ONE);
+        // Same series, turn multiply, and `mul_pow2` scale as `exp_dd_impl`.
+        let y = crate::exp::exp_series_at::<FMA>(r)
+            .mul_at::<FMA>(turn)
+            .scale_pow2(k.div_euclid(16384));
+        if let Some(slot) = out.get_mut(lane) {
+            *slot = y;
+        }
+    }
+    out
+}
+
+/// Fill `out[i] = exp_dd(args[i])` four lanes at a time.
+pub(crate) fn exp_dd_batch(args: &[DD], out: &mut [DD]) {
+    debug_assert_eq!(args.len(), out.len());
+    let (in_full, in_rem) = args.as_chunks::<4>();
+    let (out_full, out_rem) = out.as_chunks_mut::<4>();
+    for (inp, outp) in in_full.iter().zip(out_full.iter_mut()) {
+        let vals = crate::fma_dispatch::exp_dd_batch4([
+            inp.first().copied().unwrap_or(DD::ZERO),
+            inp.get(1).copied().unwrap_or(DD::ZERO),
+            inp.get(2).copied().unwrap_or(DD::ZERO),
+            inp.get(3).copied().unwrap_or(DD::ZERO),
+        ]);
+        for (slot, v) in outp.iter_mut().zip(vals.iter()) {
+            *slot = *v;
+        }
+    }
+    for (x, o) in in_rem.iter().zip(out_rem.iter_mut()) {
+        *o = crate::exp::exp_dd(*x);
+    }
+}
+
 fn exp_batch4_chunks(inputs: &[f64], out: &mut [f64]) {
     let (in_full, in_rem) = inputs.as_chunks::<4>();
     let (out_full, out_rem) = out.as_chunks_mut::<4>();

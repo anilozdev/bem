@@ -28,6 +28,26 @@ fn canon(x: f64) -> u64 {
     }
 }
 
+fn softmax_bits(xs: &[f64]) -> Vec<u64> {
+    let mut bits = Vec::new();
+    bits.push(canon(crate::logsumexp_f64(xs)));
+    let mut sm = vec![0.0; xs.len()];
+    let mut ls = vec![0.0; xs.len()];
+    crate::softmax_f64(xs, &mut sm);
+    crate::log_softmax_f64(xs, &mut ls);
+    bits.extend(sm.iter().copied().map(canon));
+    bits.extend(ls.iter().copied().map(canon));
+    let x32: Vec<f32> = xs.iter().map(|v| *v as f32).collect();
+    bits.push(crate::logsumexp_f32(&x32).to_bits() as u64);
+    let mut sm32 = vec![0.0f32; x32.len()];
+    let mut ls32 = vec![0.0f32; x32.len()];
+    crate::softmax_f32(&x32, &mut sm32);
+    crate::log_softmax_f32(&x32, &mut ls32);
+    bits.extend(sm32.iter().map(|v| v.to_bits() as u64));
+    bits.extend(ls32.iter().map(|v| v.to_bits() as u64));
+    bits
+}
+
 fn assert_batch_matches_scalar(
     xs: &[f64],
     scalar: impl Fn(f64) -> f64,
@@ -78,6 +98,12 @@ fn batch_matches_scalar_across_tiers() {
         assert_batch_matches_scalar(&xs, crate::cos_f64, crate::cos_f64_batch);
         assert_batch_matches_scalar(&xs, crate::erf_f64, crate::erf_f64_batch);
         let mut bits = Vec::new();
+        bits.extend(softmax_bits(&xs));
+        let mut spread = vec![0.0f64; 80];
+        for (i, slot) in spread.iter_mut().enumerate().skip(1) {
+            *slot = -700.0 - (i as f64);
+        }
+        bits.extend(softmax_bits(&spread));
         for &x in &xs {
             bits.push(canon(crate::exp_f64(x)));
             bits.push(canon(crate::sin_f64(x)));
