@@ -424,6 +424,78 @@ mod tests {
         for (got, want) in buf.iter().zip(expect.iter()) {
             assert_eq!(got.to_bits(), want.to_bits());
         }
+        let mut ls_buf = [1.0f64, 2.0, 3.0];
+        let mut ls_expect_small = [0.0; 3];
+        bem_elem::log_softmax_f64(&ls_buf, &mut ls_expect_small);
+        let rc = unsafe { bem_log_softmax_f64(ls_buf.as_ptr(), ls_buf.as_mut_ptr(), ls_buf.len()) };
+        assert_eq!(rc, 0);
+        for (got, want) in ls_buf.iter().zip(ls_expect_small.iter()) {
+            assert_eq!(got.to_bits(), want.to_bits());
+        }
+
+        let mut infs: Vec<f64> = vec![1.0; 70];
+        infs[0] = f64::INFINITY;
+        infs[64] = f64::INFINITY;
+        infs[10] = f64::NEG_INFINITY;
+        let mut sm_expect = vec![0.0; infs.len()];
+        let mut ls_expect = vec![0.0; infs.len()];
+        bem_elem::softmax_f64(&infs, &mut sm_expect);
+        bem_elem::log_softmax_f64(&infs, &mut ls_expect);
+        let mut sm_alias = infs.clone();
+        let mut ls_alias = infs.clone();
+        assert_eq!(
+            unsafe { bem_softmax_f64(sm_alias.as_ptr(), sm_alias.as_mut_ptr(), sm_alias.len()) },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                bem_log_softmax_f64(ls_alias.as_ptr(), ls_alias.as_mut_ptr(), ls_alias.len())
+            },
+            0
+        );
+        for i in 0..infs.len() {
+            assert_eq!(sm_alias[i].to_bits(), sm_expect[i].to_bits(), "sm i={i}");
+            assert_eq!(ls_alias[i].to_bits(), ls_expect[i].to_bits(), "ls i={i}");
+        }
+        let infs32: Vec<f32> = infs.iter().map(|v| *v as f32).collect();
+        let mut sm32_expect = vec![0.0f32; infs32.len()];
+        let mut ls32_expect = vec![0.0f32; infs32.len()];
+        bem_elem::softmax_f32(&infs32, &mut sm32_expect);
+        bem_elem::log_softmax_f32(&infs32, &mut ls32_expect);
+        let mut sm32_alias = infs32.clone();
+        let mut ls32_alias = infs32.clone();
+        assert_eq!(
+            unsafe {
+                bem_softmax_f32(
+                    sm32_alias.as_ptr(),
+                    sm32_alias.as_mut_ptr(),
+                    sm32_alias.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                bem_log_softmax_f32(
+                    ls32_alias.as_ptr(),
+                    ls32_alias.as_mut_ptr(),
+                    ls32_alias.len(),
+                )
+            },
+            0
+        );
+        for i in 0..infs32.len() {
+            assert_eq!(
+                sm32_alias[i].to_bits(),
+                sm32_expect[i].to_bits(),
+                "sm32 i={i}"
+            );
+            assert_eq!(
+                ls32_alias[i].to_bits(),
+                ls32_expect[i].to_bits(),
+                "ls32 i={i}"
+            );
+        }
         let x = [0.0f32, 0.0];
         let mut out = [0.0f32; 2];
         assert_eq!(

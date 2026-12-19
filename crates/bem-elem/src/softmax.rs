@@ -409,11 +409,23 @@ fn write_log_softmax_f64(x: &[f64], out: &mut [f64]) {
         }
         Scan::Finite { max } => {
             let lse = finite_sum_and_lse_f64(x, max).1;
-            // Read each `x[i]` before storing `out[i]` so aliasing is safe.
-            for i in 0..x.len() {
-                if let (Some(&v), Some(slot)) = (x.get(i), out.get_mut(i)) {
-                    *slot = DD::from_f64(v).sub(lse).to_f64();
+            // All reads of `x` for the sum finished above. Copy the
+            // inputs, then store, so `out` may alias `x`.
+            let mut tile = [0.0f64; 64];
+            let mut i = 0usize;
+            while i < x.len() {
+                let n = (x.len() - i).min(64);
+                for k in 0..n {
+                    if let (Some(&v), Some(dst)) = (x.get(i + k), tile.get_mut(k)) {
+                        *dst = v;
+                    }
                 }
+                for k in 0..n {
+                    if let (Some(slot), Some(&v)) = (out.get_mut(i + k), tile.get(k)) {
+                        *slot = DD::from_f64(v).sub(lse).to_f64();
+                    }
+                }
+                i += n;
             }
         }
     }
@@ -443,13 +455,23 @@ pub fn softmax_f32(x: &[f32], out: &mut [f32]) {
         Scan::Nan(_) => out.fill(QNAN_F32),
         Scan::NegInf => out.fill(QNAN_F32),
         Scan::PosInf { count } => {
-            let share = 1.0 / (count as f64);
-            for (slot, &v) in out.iter_mut().zip(x.iter()) {
-                *slot = if v.is_infinite() && v.is_sign_positive() {
-                    cast_f32(share)
-                } else {
-                    0.0
-                };
+            let share = cast_f32(1.0 / (count as f64));
+            // Snapshot the `+∞` mask first so `out` may alias `x`.
+            let mut infs = [false; 64];
+            let mut i = 0usize;
+            while i < x.len() {
+                let n = (x.len() - i).min(64);
+                for k in 0..n {
+                    if let (Some(&v), Some(slot)) = (x.get(i + k), infs.get_mut(k)) {
+                        *slot = v.is_infinite() && v.is_sign_positive();
+                    }
+                }
+                for k in 0..n {
+                    if let (Some(slot), Some(&is_inf)) = (out.get_mut(i + k), infs.get(k)) {
+                        *slot = if is_inf { share } else { 0.0 };
+                    }
+                }
+                i += n;
             }
         }
         Scan::Finite { max } => {
@@ -488,20 +510,42 @@ pub fn log_softmax_f32(x: &[f32], out: &mut [f32]) {
         Scan::Nan(_) => out.fill(QNAN_F32),
         Scan::NegInf => out.fill(QNAN_F32),
         Scan::PosInf { .. } => {
-            for (slot, &v) in out.iter_mut().zip(x.iter()) {
-                *slot = if v.is_finite() {
-                    f32::NEG_INFINITY
-                } else {
-                    QNAN_F32
-                };
+            let mut finite = [false; 64];
+            let mut i = 0usize;
+            while i < x.len() {
+                let n = (x.len() - i).min(64);
+                for k in 0..n {
+                    if let (Some(&v), Some(slot)) = (x.get(i + k), finite.get_mut(k)) {
+                        *slot = v.is_finite();
+                    }
+                }
+                for k in 0..n {
+                    if let (Some(slot), Some(&is_fin)) = (out.get_mut(i + k), finite.get(k)) {
+                        *slot = if is_fin { f32::NEG_INFINITY } else { QNAN_F32 };
+                    }
+                }
+                i += n;
             }
         }
         Scan::Finite { max } => {
             let lse = finite_sum_and_lse_f32(x, max).1;
-            for i in 0..x.len() {
-                if let (Some(&v), Some(slot)) = (x.get(i), out.get_mut(i)) {
-                    *slot = cast_f32(DD::from_f64(f64::from(v)).sub(lse).to_f64());
+            // All reads of `x` for the sum finished above. Copy the
+            // inputs, then store, so `out` may alias `x`.
+            let mut tile = [0.0f32; 64];
+            let mut i = 0usize;
+            while i < x.len() {
+                let n = (x.len() - i).min(64);
+                for k in 0..n {
+                    if let (Some(&v), Some(dst)) = (x.get(i + k), tile.get_mut(k)) {
+                        *dst = v;
+                    }
                 }
+                for k in 0..n {
+                    if let (Some(slot), Some(&v)) = (out.get_mut(i + k), tile.get(k)) {
+                        *slot = cast_f32(DD::from_f64(f64::from(v)).sub(lse).to_f64());
+                    }
+                }
+                i += n;
             }
         }
     }
@@ -1004,6 +1048,47 @@ mod tests {
             let want = shifted_exp(v, 0.0);
             assert_eq!(e.hi.to_bits(), want.hi.to_bits(), "under hi i={i}");
             assert_eq!(e.lo.to_bits(), want.lo.to_bits(), "under lo i={i}");
+        }
+    }
+
+    #[test]
+    fn disjoint_outputs_match_for_long_tiles() {
+        // In-place aliasing is covered by the FFI test
+        // `softmax_ffi_null_empty_and_alias`. This checks `n = 70`
+        // (`+∞` tiles longer than 64) against a second output buffer.
+        let mut finite: Vec<f64> = (0..70).map(|i| (i as f64) * 0.11 - 2.0).collect();
+        finite[3] = -0.0;
+        let mut infs = vec![1.0f64; 70];
+        infs[0] = f64::INFINITY;
+        infs[64] = f64::INFINITY;
+        infs[10] = f64::NEG_INFINITY;
+        for x in [&finite, &infs] {
+            let n = x.len();
+            let mut sm_sep = vec![0.0; n];
+            let mut ls_sep = vec![0.0; n];
+            softmax_f64(x, &mut sm_sep);
+            log_softmax_f64(x, &mut ls_sep);
+            let mut sm_alias = x.clone();
+            let mut ls_alias = x.clone();
+            softmax_f64(x, &mut sm_alias);
+            log_softmax_f64(x, &mut ls_alias);
+            for i in 0..n {
+                assert_eq!(sm_alias[i].to_bits(), sm_sep[i].to_bits(), "sm i={i}");
+                assert_eq!(ls_alias[i].to_bits(), ls_sep[i].to_bits(), "ls i={i}");
+            }
+            let x32: Vec<f32> = x.iter().map(|v| *v as f32).collect();
+            let mut sm32 = vec![0.0f32; n];
+            let mut ls32 = vec![0.0f32; n];
+            softmax_f32(&x32, &mut sm32);
+            log_softmax_f32(&x32, &mut ls32);
+            let mut sm32_copy = x32.clone();
+            let mut ls32_copy = x32.clone();
+            softmax_f32(&x32, &mut sm32_copy);
+            log_softmax_f32(&x32, &mut ls32_copy);
+            for i in 0..n {
+                assert_eq!(sm32_copy[i].to_bits(), sm32[i].to_bits(), "sm32 i={i}");
+                assert_eq!(ls32_copy[i].to_bits(), ls32[i].to_bits(), "ls32 i={i}");
+            }
         }
     }
 }
