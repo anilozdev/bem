@@ -9,7 +9,8 @@
 use crate::harness::{compare, should_run, BenchConfig, BenchResult, Rng};
 use bem_elem::{
     cos_f64, cos_f64_batch, erf_f64, erf_f64_batch, exp_f64, exp_f64_batch, ln_f64, ln_f64_batch,
-    pow_f64, sin_f64, sin_f64_batch, sqrt_f64, tanh_f64,
+    log_softmax_f32, log_softmax_f64, logsumexp_f32, logsumexp_f64, pow_f64, sin_f64,
+    sin_f64_batch, softmax_f32, softmax_f64, sqrt_f64, tanh_f64,
 };
 
 const ELEMS: usize = 4_096;
@@ -248,7 +249,188 @@ pub fn run_all(config: BenchConfig, filter: Option<&str>) -> Vec<BenchResult> {
             bem,
         ));
     }
+    softmax_scenarios(config, filter, &mut out);
     out
+}
+
+/// Slice `logsumexp` / `softmax` / `log_softmax` at the lengths named
+/// in the v0.5.0 plan. The std baseline is the textbook max-shift
+/// formula using host `exp` / `ln` (not bit-exact). `per_op_divisor`
+/// is 1 so the reported ns/op is one whole slice call.
+fn softmax_scenarios(config: BenchConfig, filter: Option<&str>, out: &mut Vec<BenchResult>) {
+    for n in [64usize, 1_024, 4_096, 65_536] {
+        let mut rng = Rng::new(0x50F7 ^ n as u64);
+        let x64 = rng.vec_f64(n, -4.0, 4.0);
+        let x32: Vec<f32> = x64.iter().map(|v| *v as f32).collect();
+        let size = format!("{n}");
+        let n64 = n as u64;
+
+        if should_run(filter, "elem_logsumexp_f64") {
+            let baseline = || std_logsumexp_f64(&x64);
+            let bem = || logsumexp_f64(&x64);
+            out.push(compare(
+                config,
+                "elem_logsumexp_f64",
+                &size,
+                n64,
+                0,
+                1,
+                baseline,
+                bem,
+            ));
+        }
+        if should_run(filter, "elem_logsumexp_f32") {
+            let baseline = || std_logsumexp_f32(&x32) as f64;
+            let bem = || logsumexp_f32(&x32) as f64;
+            out.push(compare(
+                config,
+                "elem_logsumexp_f32",
+                &size,
+                n64,
+                0,
+                1,
+                baseline,
+                bem,
+            ));
+        }
+        if should_run(filter, "elem_softmax_f64") {
+            let mut base_out = vec![0.0f64; n];
+            let mut bem_out = vec![0.0f64; n];
+            let baseline = || {
+                std_softmax_f64(&x64, &mut base_out);
+                base_out.iter().sum::<f64>()
+            };
+            let bem = || {
+                softmax_f64(&x64, &mut bem_out);
+                bem_out.iter().sum::<f64>()
+            };
+            out.push(compare(
+                config,
+                "elem_softmax_f64",
+                &size,
+                n64,
+                0,
+                1,
+                baseline,
+                bem,
+            ));
+        }
+        if should_run(filter, "elem_softmax_f32") {
+            let mut base_out = vec![0.0f32; n];
+            let mut bem_out = vec![0.0f32; n];
+            let baseline = || {
+                std_softmax_f32(&x32, &mut base_out);
+                base_out.iter().map(|v| *v as f64).sum::<f64>()
+            };
+            let bem = || {
+                softmax_f32(&x32, &mut bem_out);
+                bem_out.iter().map(|v| *v as f64).sum::<f64>()
+            };
+            out.push(compare(
+                config,
+                "elem_softmax_f32",
+                &size,
+                n64,
+                0,
+                1,
+                baseline,
+                bem,
+            ));
+        }
+        if should_run(filter, "elem_log_softmax_f64") {
+            let mut base_out = vec![0.0f64; n];
+            let mut bem_out = vec![0.0f64; n];
+            let baseline = || {
+                std_log_softmax_f64(&x64, &mut base_out);
+                base_out.iter().sum::<f64>()
+            };
+            let bem = || {
+                log_softmax_f64(&x64, &mut bem_out);
+                bem_out.iter().sum::<f64>()
+            };
+            out.push(compare(
+                config,
+                "elem_log_softmax_f64",
+                &size,
+                n64,
+                0,
+                1,
+                baseline,
+                bem,
+            ));
+        }
+        if should_run(filter, "elem_log_softmax_f32") {
+            let mut base_out = vec![0.0f32; n];
+            let mut bem_out = vec![0.0f32; n];
+            let baseline = || {
+                std_log_softmax_f32(&x32, &mut base_out);
+                base_out.iter().map(|v| *v as f64).sum::<f64>()
+            };
+            let bem = || {
+                log_softmax_f32(&x32, &mut bem_out);
+                bem_out.iter().map(|v| *v as f64).sum::<f64>()
+            };
+            out.push(compare(
+                config,
+                "elem_log_softmax_f32",
+                &size,
+                n64,
+                0,
+                1,
+                baseline,
+                bem,
+            ));
+        }
+    }
+}
+
+fn std_logsumexp_f64(x: &[f64]) -> f64 {
+    let m = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let sum: f64 = x.iter().map(|v| (*v - m).exp()).sum();
+    m + sum.ln()
+}
+
+fn std_softmax_f64(x: &[f64], out: &mut [f64]) {
+    let m = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mut sum = 0.0;
+    for (slot, &v) in out.iter_mut().zip(x.iter()) {
+        let e = (v - m).exp();
+        *slot = e;
+        sum += e;
+    }
+    for slot in out.iter_mut() {
+        *slot /= sum;
+    }
+}
+
+fn std_log_softmax_f64(x: &[f64], out: &mut [f64]) {
+    let lse = std_logsumexp_f64(x);
+    for (slot, &v) in out.iter_mut().zip(x.iter()) {
+        *slot = v - lse;
+    }
+}
+
+fn std_logsumexp_f32(x: &[f32]) -> f32 {
+    let promoted: Vec<f64> = x.iter().copied().map(f64::from).collect();
+    std_logsumexp_f64(&promoted) as f32
+}
+
+fn std_softmax_f32(x: &[f32], out: &mut [f32]) {
+    let promoted: Vec<f64> = x.iter().copied().map(f64::from).collect();
+    let mut tmp = vec![0.0; promoted.len()];
+    std_softmax_f64(&promoted, &mut tmp);
+    for (slot, v) in out.iter_mut().zip(tmp) {
+        *slot = v as f32;
+    }
+}
+
+fn std_log_softmax_f32(x: &[f32], out: &mut [f32]) {
+    let promoted: Vec<f64> = x.iter().copied().map(f64::from).collect();
+    let mut tmp = vec![0.0; promoted.len()];
+    std_log_softmax_f64(&promoted, &mut tmp);
+    for (slot, v) in out.iter_mut().zip(tmp) {
+        *slot = v as f32;
+    }
 }
 
 fn row(

@@ -1,6 +1,6 @@
 # BitExact-Math (BEM) — full overview
 
-BitExact-Math 0.4.0 is a zero-dependency (`std`-only) deterministic
+BitExact-Math 0.5.0 is a zero-dependency (`std`-only) deterministic
 floating-point kernel for Rust, C, and Python. Identical inputs produce
 identical IEEE-754 `to_bits()` patterns across those languages,
 compilers, optimisation levels, and CPU architectures. The license is
@@ -8,7 +8,7 @@ MIT. This file is a self-contained map of the public surface at that
 version. Signatures below are the ones declared in `crates/bem-core`,
 `crates/bem-elem`, `crates/bem-ffi/include/bem.h`, `python/bem_py`,
 and the `bem` CLI. Workspace version: `Cargo.toml`
-`workspace.package.version = "0.4.0"`, matched by
+`workspace.package.version = "0.5.0"`, matched by
 `python/pyproject.toml`.
 
 Published crates (crates.io, docs at `https://docs.rs/<crate>`):
@@ -789,7 +789,8 @@ cargo run --release -p bem-bench -- --iters 51 --warmup 5
 | `tests/vectors` | mpmath golden vectors |
 | `tests/differential` | Cross-language and chained-drift suites |
 | `docs/FFI_INTEGRATION.md` | Linking and error-handling guide |
-| `docs/RELEASE_NOTES_v0.4.0.md` | Current release notes |
+| `docs/RELEASE_NOTES_v0.5.0.md` | Current release notes |
+| `docs/RELEASE_NOTES_v0.4.0.md` | v0.4.0 runtime dispatch notes |
 | `docs/RELEASE_NOTES_v0.3.0.md` | v0.3.0 softmax release notes |
 | `ARCHITECTURE.md` | As-built design |
 | `CHANGELOG.md` | Version history |

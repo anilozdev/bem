@@ -180,6 +180,43 @@ pub(crate) fn erf_batch4(xs: [f64; 4]) -> [f64; 4] {
     }
 }
 
+#[cfg(all(
+    not(target_feature = "fma"),
+    any(target_arch = "x86", target_arch = "x86_64"),
+))]
+#[target_feature(enable = "fma")]
+unsafe fn exp_dd_batch4_fma(args: [DD; 4]) -> [DD; 4] {
+    crate::batch_exp::exp_dd_batch4::<true>(args)
+}
+
+#[inline(always)]
+pub(crate) fn exp_dd_batch4(args: [DD; 4]) -> [DD; 4] {
+    #[cfg(target_feature = "fma")]
+    {
+        let _ = use_fma;
+        crate::batch_exp::exp_dd_batch4::<true>(args)
+    }
+    #[cfg(all(
+        not(target_feature = "fma"),
+        any(target_arch = "x86", target_arch = "x86_64"),
+    ))]
+    {
+        if use_fma() {
+            unsafe { exp_dd_batch4_fma(args) }
+        } else {
+            crate::batch_exp::exp_dd_batch4::<false>(args)
+        }
+    }
+    #[cfg(all(
+        not(target_feature = "fma"),
+        not(any(target_arch = "x86", target_arch = "x86_64")),
+    ))]
+    {
+        let _ = use_fma;
+        crate::batch_exp::exp_dd_batch4::<false>(args)
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static BATCH_HITS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
