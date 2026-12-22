@@ -1,17 +1,30 @@
 //! Deterministic matrix kernels.
 //!
-//! GEMM transposes `B` once into a contiguous `Bᵀ` buffer and computes
-//! every output cell as the dot product of two contiguous rows (one
-//! row of `A` and one row of `Bᵀ`) using the shared fixed-topology reduction with a
-//! reusable scratch buffer (see `scratch.rs`): the inner loop performs
-//! zero heap allocations and never touches strided columns of `B`.
-//! Accumulation order per cell is exactly the `dot_product` order, so
-//! results are bit-identical to the previous tiled/indexed kernel.
-//! Matrices are row-major. No direct slice indexing anywhere below.
+//! GEMM packs `B` into `NR`-wide `[t][cell]` blocks and evaluates
+//! `MR × NR` tiles so each loaded `B` vector is reused across several
+//! rows of `A`. `(MC, NC)` panels keep those blocks cache-local.
+//! GEMV evaluates each row with the scratch-backed dot kernel; large
+//! row counts may split independent rows across workers. Per output
+//! cell the operation sequence is exactly the `dot_product` order
+//! (leaf lanes `j, j+4, ...`, `(l0+l1)+(l2+l3)`, adjacent-pair tree),
+//! so results are bit-identical to the per-cell kernel.
+//!
+//! Kernel width is chosen from the cached runtime CPU tier
+//! (`dispatch::use_wide_gemm`): width 4 on Generic/FMA, width 16 on
+//! AVX2/AVX-512. Default entry points split independent output rows
+//! across `std::thread::scope` workers when the problem is large
+//! enough to hide spawn overhead; bits do not depend on thread count.
+//! Matrices are row-major.
 
+use crate::gemm_tile::{pack_b_nr, GemmIsa};
 use crate::reduce::Red;
-use crate::scratch::{dot_with_scratch, ReductionScratch};
 use crate::ReductionMode;
+
+/// Below this many MACs, default GEMM/GEMV stay on the calling thread.
+const PARALLEL_MAC_THRESHOLD: usize = 128 * 128 * 128;
+
+/// Default GEMM/GEMV also stay serial when there are fewer rows than this.
+const PARALLEL_MIN_ROWS: usize = 16;
 
 fn check_len(actual: usize, expected: usize, name: &str) {
     assert_eq!(actual, expected, "{name} length mismatch");
@@ -32,15 +45,161 @@ fn transpose_b<T: Red>(b: &[T], k: usize, n: usize) -> Vec<T> {
     b_t
 }
 
+fn available_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|p| p.get())
+        .unwrap_or(1)
+        .max(1)
+}
+
+fn gemm_thread_count(m: usize, n: usize, k: usize, requested: Option<usize>) -> usize {
+    let cap = m.max(1);
+    match requested {
+        Some(threads) => threads.max(1).min(cap),
+        None => {
+            let work = m.saturating_mul(n).saturating_mul(k);
+            if m < PARALLEL_MIN_ROWS || work < PARALLEL_MAC_THRESHOLD {
+                1
+            } else {
+                available_threads().min(cap)
+            }
+        }
+    }
+}
+
+fn gemv_thread_count(rows: usize, cols: usize, requested: Option<usize>) -> usize {
+    let cap = rows.max(1);
+    match requested {
+        Some(threads) => threads.max(1).min(cap),
+        None => {
+            let work = rows.saturating_mul(cols);
+            if rows < PARALLEL_MIN_ROWS || work < PARALLEL_MAC_THRESHOLD {
+                1
+            } else {
+                available_threads().min(cap)
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gemm_compute<T: Red>(
+    a: &[T],
+    packed_b: &[T],
+    b_t: &[T],
+    c: &mut [T],
+    m: usize,
+    k: usize,
+    n: usize,
+    mode: ReductionMode,
+    isa: GemmIsa,
+    threads: usize,
+) {
+    let workers = threads.max(1).min(m.max(1));
+    if workers == 1 || m <= 1 {
+        crate::gemm_tile::gemm_panel(isa, a, packed_b, b_t, c, m, k, n, mode);
+        return;
+    }
+    let rows_per = m.div_ceil(workers);
+    std::thread::scope(|scope| {
+        let mut a_rest = a;
+        let mut c_rest = c;
+        let mut remaining = m;
+        while remaining > 0 {
+            let take = rows_per.min(remaining);
+            let a_len = take.saturating_mul(k);
+            let c_len = take.saturating_mul(n);
+            let (a_chunk, a_next) = a_rest.split_at(a_len.min(a_rest.len()));
+            let (c_chunk, c_next) = c_rest.split_at_mut(c_len.min(c_rest.len()));
+            a_rest = a_next;
+            c_rest = c_next;
+            remaining -= take;
+            scope.spawn(move || {
+                crate::gemm_tile::gemm_panel(
+                    isa, a_chunk, packed_b, b_t, c_chunk, take, k, n, mode,
+                );
+            });
+        }
+    });
+}
+
+fn gemv_compute<T: Red>(
+    a: &[T],
+    x: &[T],
+    y: &mut [T],
+    cols: usize,
+    mode: ReductionMode,
+    threads: usize,
+) {
+    let rows = y.len();
+    let workers = threads.max(1).min(rows.max(1));
+    if workers == 1 || rows <= 1 {
+        crate::gemm_tile::gemv_rows(a, x, y, cols, mode);
+        return;
+    }
+    let rows_per = rows.div_ceil(workers);
+    std::thread::scope(|scope| {
+        let mut a_rest = a;
+        let mut y_rest = y;
+        let mut remaining = rows;
+        while remaining > 0 {
+            let take = rows_per.min(remaining);
+            let a_len = take.saturating_mul(cols);
+            let (a_chunk, a_next) = a_rest.split_at(a_len.min(a_rest.len()));
+            let (y_chunk, y_next) = y_rest.split_at_mut(take.min(y_rest.len()));
+            a_rest = a_next;
+            y_rest = y_next;
+            remaining -= take;
+            scope.spawn(move || {
+                crate::gemm_tile::gemv_rows(a_chunk, x, y_chunk, cols, mode);
+            });
+        }
+    });
+}
+
+fn gemm_impl<T: Red>(
+    a: &[T],
+    b: &[T],
+    m: usize,
+    k: usize,
+    n: usize,
+    mode: ReductionMode,
+    threads: Option<usize>,
+) -> Vec<T> {
+    check_len(a.len(), m * k, "gemm left matrix");
+    check_len(b.len(), k * n, "gemm right matrix");
+    if m == 0 || n == 0 {
+        return Vec::new();
+    }
+    if k == 0 {
+        return vec![T::zero(); m * n];
+    }
+    // Snapshot the ISA on this thread: workers must not re-read the
+    // thread-local test override. Width 4 vs 16 only changes which
+    // cells share a `B` load; per-cell order is unchanged.
+    let isa = GemmIsa::detect();
+    let workers = gemm_thread_count(m, n, k, threads);
+    let use_tile =
+        m >= 4 && n >= isa.nr() && m.saturating_mul(n).saturating_mul(k) >= PARALLEL_MAC_THRESHOLD;
+    if !use_tile && workers == 1 {
+        return gemm_small(a, b, m, k, n, mode, isa);
+    }
+    let packed = pack_b_nr(b, k, n, isa.nr());
+    let need_bt = !isa.wide || !n.is_multiple_of(16) || n < 16 || !m.is_multiple_of(4);
+    let b_t = if need_bt {
+        transpose_b(b, k, n)
+    } else {
+        Vec::new()
+    };
+    let mut c = vec![T::zero(); m * n];
+    gemm_compute(a, &packed, &b_t, &mut c, m, k, n, mode, isa, workers);
+    c
+}
+
 /// Pack full 16-column blocks of row-major `k x n` matrix `b` into
-/// blocked layout `[block][t][cell]` (element `t·16+c` of a block is
-/// `b[t][block·16+c]`), for `gemm_row_block16`. Only complete
-/// 16-column blocks are packed; the caller handles the remainder
-/// columns through the transposed layout.
+/// blocked layout `[block][t][cell]`.
 fn blocked_b16<T: Red>(b: &[T], k: usize, n: usize) -> Vec<T> {
     let nblocks = n / 16;
-    // Append segments in blocked order directly (single write
-    // pass; every element is written exactly once).
     let mut blocked = Vec::with_capacity(nblocks * k * 16);
     for blk in 0..nblocks {
         for b_row in b.chunks_exact(n) {
@@ -51,29 +210,19 @@ fn blocked_b16<T: Red>(b: &[T], k: usize, n: usize) -> Vec<T> {
     blocked
 }
 
-fn gemm_impl<T: Red>(
+/// Original one-row GEMM used for small shapes (and as the bit-identical
+/// fallback). Same packing and micro-kernels as v0.5.0.
+#[inline(always)]
+fn gemm_small<T: Red>(
     a: &[T],
     b: &[T],
     m: usize,
     k: usize,
     n: usize,
     mode: ReductionMode,
+    isa: GemmIsa,
 ) -> Vec<T> {
-    check_len(a.len(), m * k, "gemm left matrix");
-    check_len(b.len(), k * n, "gemm right matrix");
-    if m == 0 || n == 0 {
-        return Vec::new();
-    }
-    if k == 0 {
-        return vec![T::zero(); m * n];
-    }
-    // The width-4 SLP kernel wins on baseline (SSE2-class) targets;
-    // with AVX2/AVX-512 available the width-16 blocked kernel packs
-    // sixteen cells per register row. Both paths (and the per-cell
-    // fallback for remainders) are bit-identical; this only chooses
-    // codegen shape. On a baseline build the choice is made from the
-    // cached CPU tier (`dispatch`); native builds fold it to a constant.
-    let wide = crate::dispatch::use_wide_gemm();
+    let wide = isa.wide;
     let use_block4 = !wide;
     let use_block16 = wide && n >= 16;
     let has_remainder = !use_block16 || !n.is_multiple_of(16);
@@ -88,9 +237,10 @@ fn gemm_impl<T: Red>(
         Vec::new()
     };
     let mut c = vec![T::zero(); m * n];
-    let mut scratches: [ReductionScratch<T>; 4] = std::array::from_fn(|_| ReductionScratch::new());
-    let mut scratches16: [ReductionScratch<T>; 16] =
-        std::array::from_fn(|_| ReductionScratch::new());
+    let mut scratches: [crate::scratch::ReductionScratch<T>; 4] =
+        std::array::from_fn(|_| crate::scratch::ReductionScratch::new());
+    let mut scratches16: [crate::scratch::ReductionScratch<T>; 16] =
+        std::array::from_fn(|_| crate::scratch::ReductionScratch::new());
     for (a_row, c_row) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
         let mut col = 0usize;
         if use_block16 {
@@ -131,7 +281,7 @@ fn gemm_impl<T: Red>(
                     .take(4)
                     .zip(c_row.iter_mut().skip(col).take(4))
                 {
-                    *cell = dot_with_scratch(a_row, bt_row, mode, scratch0);
+                    *cell = crate::scratch::dot_with_scratch(a_row, bt_row, mode, scratch0);
                 }
             }
             col += 4;
@@ -142,23 +292,37 @@ fn gemm_impl<T: Red>(
             .zip(c_row.iter_mut().skip(col))
         {
             if let Some(scratch0) = scratches.first_mut() {
-                *cell = dot_with_scratch(a_row, bt_row, mode, scratch0);
+                *cell = crate::scratch::dot_with_scratch(a_row, bt_row, mode, scratch0);
             }
         }
     }
     c
 }
 
-fn gemv_impl<T: Red>(a: &[T], x: &[T], rows: usize, cols: usize, mode: ReductionMode) -> Vec<T> {
+fn gemv_impl<T: Red>(
+    a: &[T],
+    x: &[T],
+    rows: usize,
+    cols: usize,
+    mode: ReductionMode,
+    threads: Option<usize>,
+) -> Vec<T> {
     check_len(a.len(), rows * cols, "gemv matrix");
     check_len(x.len(), cols, "gemv vector");
     if cols == 0 {
         return vec![T::zero(); rows];
     }
-    let mut scratch = ReductionScratch::<T>::new();
-    a.chunks_exact(cols)
-        .map(|row| dot_with_scratch(row, x, mode, &mut scratch))
-        .collect()
+    let workers = gemv_thread_count(rows, cols, threads);
+    if workers == 1 {
+        let mut scratch = crate::scratch::ReductionScratch::<T>::new();
+        return a
+            .chunks_exact(cols)
+            .map(|row| crate::scratch::dot_with_scratch(row, x, mode, &mut scratch))
+            .collect();
+    }
+    let mut y = vec![T::zero(); rows];
+    gemv_compute(a, x, &mut y, cols, mode, workers);
+    y
 }
 
 /// Deterministic GEMV: `y = A * x`, `a` is `rows x cols` row-major.
@@ -169,12 +333,25 @@ pub fn gemv_f32_mode(
     cols: usize,
     mode: ReductionMode,
 ) -> Vec<f32> {
-    gemv_impl(a, x, rows, cols, mode)
+    gemv_impl(a, x, rows, cols, mode, None)
 }
 
 /// Deterministic GEMV under `StrictSep`.
 pub fn gemv_f32(a: &[f32], x: &[f32], rows: usize, cols: usize) -> Vec<f32> {
     gemv_f32_mode(a, x, rows, cols, ReductionMode::StrictSep)
+}
+
+/// GEMV with up to `threads` row workers. Bits match [`gemv_f32_mode`]
+/// for every `threads >= 1`.
+pub fn gemv_f32_mode_parallel(
+    a: &[f32],
+    x: &[f32],
+    rows: usize,
+    cols: usize,
+    mode: ReductionMode,
+    threads: usize,
+) -> Vec<f32> {
+    gemv_impl(a, x, rows, cols, mode, Some(threads))
 }
 
 /// Deterministic GEMV for f64.
@@ -185,12 +362,25 @@ pub fn gemv_f64_mode(
     cols: usize,
     mode: ReductionMode,
 ) -> Vec<f64> {
-    gemv_impl(a, x, rows, cols, mode)
+    gemv_impl(a, x, rows, cols, mode, None)
 }
 
 /// Deterministic GEMV for f64 under `StrictSep`.
 pub fn gemv_f64(a: &[f64], x: &[f64], rows: usize, cols: usize) -> Vec<f64> {
     gemv_f64_mode(a, x, rows, cols, ReductionMode::StrictSep)
+}
+
+/// GEMV for f64 with up to `threads` row workers. Bits match
+/// [`gemv_f64_mode`] for every `threads >= 1`.
+pub fn gemv_f64_mode_parallel(
+    a: &[f64],
+    x: &[f64],
+    rows: usize,
+    cols: usize,
+    mode: ReductionMode,
+    threads: usize,
+) -> Vec<f64> {
+    gemv_impl(a, x, rows, cols, mode, Some(threads))
 }
 
 /// Deterministic GEMM: `c = A * B`, `a` is `m x k`, `b` is `k x n`, both
@@ -203,12 +393,26 @@ pub fn gemm_f32_mode(
     n: usize,
     mode: ReductionMode,
 ) -> Vec<f32> {
-    gemm_impl(a, b, m, k, n, mode)
+    gemm_impl(a, b, m, k, n, mode, None)
 }
 
 /// Deterministic GEMM under `StrictSep`.
 pub fn gemm_f32(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
     gemm_f32_mode(a, b, m, k, n, ReductionMode::StrictSep)
+}
+
+/// GEMM with up to `threads` row workers. Bits match [`gemm_f32_mode`]
+/// for every `threads >= 1`.
+pub fn gemm_f32_mode_parallel(
+    a: &[f32],
+    b: &[f32],
+    m: usize,
+    k: usize,
+    n: usize,
+    mode: ReductionMode,
+    threads: usize,
+) -> Vec<f32> {
+    gemm_impl(a, b, m, k, n, mode, Some(threads))
 }
 
 /// Deterministic GEMM for f64.
@@ -220,12 +424,26 @@ pub fn gemm_f64_mode(
     n: usize,
     mode: ReductionMode,
 ) -> Vec<f64> {
-    gemm_impl(a, b, m, k, n, mode)
+    gemm_impl(a, b, m, k, n, mode, None)
 }
 
 /// Deterministic GEMM for f64 under `StrictSep`.
 pub fn gemm_f64(a: &[f64], b: &[f64], m: usize, k: usize, n: usize) -> Vec<f64> {
     gemm_f64_mode(a, b, m, k, n, ReductionMode::StrictSep)
+}
+
+/// GEMM for f64 with up to `threads` row workers. Bits match
+/// [`gemm_f64_mode`] for every `threads >= 1`.
+pub fn gemm_f64_mode_parallel(
+    a: &[f64],
+    b: &[f64],
+    m: usize,
+    k: usize,
+    n: usize,
+    mode: ReductionMode,
+    threads: usize,
+) -> Vec<f64> {
+    gemm_impl(a, b, m, k, n, mode, Some(threads))
 }
 
 #[cfg(test)]
@@ -406,5 +624,187 @@ mod tests {
         let b: Vec<f32> = (0..6).map(|i| i as f32).collect(); // 2x3
         let bt = transpose_b(&b, 2, 3); // 3x2
         assert_eq!(bt, vec![0.0, 3.0, 1.0, 4.0, 2.0, 5.0]);
+    }
+
+    const TILE_KS: &[usize] = &[0, 1, 63, 64, 65, 127, 128, 129, 4097];
+    const TILE_MNS: &[(usize, usize)] = &[
+        (1, 1),
+        (3, 5),
+        (4, 4),
+        (5, 7),
+        (7, 15),
+        (8, 16),
+        (9, 17),
+        (15, 31),
+        (16, 32),
+        (17, 33),
+    ];
+
+    fn bits_eq_f32(got: &[f32], want: &[f32]) -> bool {
+        got.len() == want.len()
+            && got
+                .iter()
+                .zip(want.iter())
+                .all(|(x, y)| x.to_bits() == y.to_bits())
+    }
+
+    fn bits_eq_f64(got: &[f64], want: &[f64]) -> bool {
+        got.len() == want.len()
+            && got
+                .iter()
+                .zip(want.iter())
+                .all(|(x, y)| x.to_bits() == y.to_bits())
+    }
+
+    fn oracle_gemv_f32(
+        a: &[f32],
+        x: &[f32],
+        rows: usize,
+        cols: usize,
+        mode: ReductionMode,
+    ) -> Vec<f32> {
+        let mut scratch = crate::scratch::ReductionScratch::<f32>::new();
+        a.chunks_exact(cols.max(1))
+            .take(rows)
+            .map(|row| {
+                if cols == 0 {
+                    0.0
+                } else {
+                    crate::scratch::dot_with_scratch(row, x, mode, &mut scratch)
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gemm_tile_shapes_match_oracle_f32() {
+        for &k in TILE_KS {
+            for &(m, n) in TILE_MNS {
+                let a = gen_f32(m * k, 11 + (m * 31 + k * 7 + n) as u64);
+                let b = gen_f32(k * n, 29 + (n * 17 + k) as u64);
+                for mode in [ReductionMode::StrictSep, ReductionMode::StrictFma] {
+                    let got = gemm_f32_mode(&a, &b, m, k, n, mode);
+                    let want = reference_gemm(&a, &b, m, k, n, mode);
+                    assert!(bits_eq_f32(&got, &want), "f32 {m}x{k}x{n} {mode:?}");
+                    for threads in 1..=4 {
+                        let par = gemm_f32_mode_parallel(&a, &b, m, k, n, mode, threads);
+                        assert!(
+                            bits_eq_f32(&par, &want),
+                            "f32 parallel {m}x{k}x{n} {mode:?} threads={threads}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gemm_tile_shapes_match_oracle_f64() {
+        for &k in TILE_KS {
+            for &(m, n) in TILE_MNS {
+                let a = gen_f64(m * k, 41 + (m + k + n) as u64);
+                let b = gen_f64(k * n, 43 + (n + k) as u64);
+                for mode in [ReductionMode::StrictSep, ReductionMode::StrictFma] {
+                    let got = gemm_f64_mode(&a, &b, m, k, n, mode);
+                    let want = reference_gemm(&a, &b, m, k, n, mode);
+                    assert!(bits_eq_f64(&got, &want), "f64 {m}x{k}x{n} {mode:?}");
+                    for threads in 1..=4 {
+                        let par = gemm_f64_mode_parallel(&a, &b, m, k, n, mode, threads);
+                        assert!(
+                            bits_eq_f64(&par, &want),
+                            "f64 parallel {m}x{k}x{n} {mode:?} threads={threads}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gemm_random_shapes_match_oracle() {
+        let mut seed = 0xC0FFEE_u64;
+        for _ in 0..24 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let m = 1 + (seed as usize % 19);
+            seed = seed.wrapping_mul(2862933555777941757).wrapping_add(3);
+            let k = seed as usize % 140;
+            seed = seed.wrapping_mul(1442695040888963407).wrapping_add(5);
+            let n = 1 + (seed as usize % 37);
+            let a = gen_f32(m * k, seed);
+            let b = gen_f32(k * n, seed ^ 0x9e37);
+            for mode in [ReductionMode::StrictSep, ReductionMode::StrictFma] {
+                let want = reference_gemm(&a, &b, m, k, n, mode);
+                let got = gemm_f32_mode(&a, &b, m, k, n, mode);
+                assert!(bits_eq_f32(&got, &want), "rand {m}x{k}x{n} {mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn gemv_tile_shapes_match_dot_oracle() {
+        for &cols in TILE_KS {
+            for &rows in &[1usize, 3, 4, 5, 8, 9, 16, 17] {
+                let a = gen_f32(rows * cols, 70 + (rows + cols) as u64);
+                let x = gen_f32(cols, 90 + cols as u64);
+                for mode in [ReductionMode::StrictSep, ReductionMode::StrictFma] {
+                    let want = if cols == 0 {
+                        vec![0.0f32; rows]
+                    } else {
+                        oracle_gemv_f32(&a, &x, rows, cols, mode)
+                    };
+                    let got = gemv_f32_mode(&a, &x, rows, cols, mode);
+                    assert!(bits_eq_f32(&got, &want), "gemv {rows}x{cols} {mode:?}");
+                    for threads in 1..=4 {
+                        let par = gemv_f32_mode_parallel(&a, &x, rows, cols, mode, threads);
+                        assert!(
+                            bits_eq_f32(&par, &want),
+                            "gemv parallel {rows}x{cols} threads={threads}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gemm_dispatch_tiers_match_oracle() {
+        if !crate::dispatch_is_runtime_selectable() {
+            return;
+        }
+        let shapes = [
+            (5usize, 20usize, 20usize),
+            (7, 65, 17),
+            (9, 129, 15),
+            (4, 64, 16),
+            (16, 8192, 16),
+            (17, 8193, 19),
+        ];
+        for &(m, k, n) in &shapes {
+            let a = gen_f32(m * k, 100 + (m + n) as u64);
+            let b = gen_f32(k * n, 200 + k as u64);
+            for mode in [ReductionMode::StrictSep, ReductionMode::StrictFma] {
+                let want = reference_gemm(&a, &b, m, k, n, mode);
+                for tier in [
+                    crate::DispatchTier::Generic,
+                    crate::DispatchTier::Fma,
+                    crate::DispatchTier::Avx2,
+                    crate::DispatchTier::Avx512,
+                ] {
+                    if !crate::tier_supported_by_cpu(tier) {
+                        continue;
+                    }
+                    let _guard = crate::force_tier_for_tests(tier).expect("tier");
+                    let got = gemm_f32_mode(&a, &b, m, k, n, mode);
+                    assert!(bits_eq_f32(&got, &want), "{tier:?} {m}x{k}x{n} {mode:?}");
+                    for threads in 1..=4 {
+                        let par = gemm_f32_mode_parallel(&a, &b, m, k, n, mode, threads);
+                        assert!(
+                            bits_eq_f32(&par, &want),
+                            "{tier:?} parallel {m}x{k}x{n} {mode:?} threads={threads}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

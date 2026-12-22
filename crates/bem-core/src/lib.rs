@@ -4,14 +4,16 @@
 //! fixed-topology reduction tree whose result bits are invariant to SIMD
 //! width, thread count, and buffer alignment. The crate is
 //! `#![deny(unsafe_code)]`. The only `unsafe` is the `target_feature`
-//! call that enters the width-16 GEMM kernel on a baseline x86_64
-//! build (`gemm_block`); it does not change the arithmetic.
+//! call that enters the width-16 GEMM kernels on a baseline x86_64
+//! build (`gemm_block` and `gemm_tile`); it does not change the
+//! arithmetic.
 
 #![deny(unsafe_code)]
 
 mod dispatch;
 mod fma;
 mod gemm_block;
+mod gemm_tile;
 mod linalg;
 mod reduce;
 mod scratch;
@@ -25,8 +27,9 @@ pub use dispatch::{
 
 pub use fma::{mul_add_fused_f32, mul_add_fused_f64, mul_add_sep_f32, mul_add_sep_f64};
 pub use linalg::{
-    gemm_f32, gemm_f32_mode, gemm_f64, gemm_f64_mode, gemv_f32, gemv_f32_mode, gemv_f64,
-    gemv_f64_mode,
+    gemm_f32, gemm_f32_mode, gemm_f32_mode_parallel, gemm_f64, gemm_f64_mode,
+    gemm_f64_mode_parallel, gemv_f32, gemv_f32_mode, gemv_f32_mode_parallel, gemv_f64,
+    gemv_f64_mode, gemv_f64_mode_parallel,
 };
 pub use reduce::{
     dot_product_f32, dot_product_f32_parallel, dot_product_f64, dot_product_f64_parallel, sum_f32,

@@ -12,8 +12,8 @@
                       sqrt, and slice logsumexp/softmax/log_softmax
                       in double-double arithmetic (no host libm)
   1  bem-core         StrictSep/StrictFma MACs; 64-element-leaf fixed
-                      reduction tree; GEMM via transposed B + reusable
-                      zero-allocation scratch (bit-identical)
+                      reduction tree; GEMM via packed B panels,
+                      MR×NR tiles, and reusable scratch (bit-identical)
 ```
 
 The Rust core is `std`-only. `bem-cli`, `bem-audit`, and `bem-bench`
@@ -22,7 +22,8 @@ are `#![forbid(unsafe_code)]`. `bem-core` and `bem-elem` are
 `bem-ffi` pointer-to-slice conversion (null or short pointers yield
 NaN, never UB), the `#[target_feature]` calls in `bem-elem`
 (`fma_dispatch.rs` and the `simd_*.rs` modules), and the
-`#[target_feature]` call in `bem-core`'s `gemm_block::isa`.
+`#[target_feature]` calls in `bem-core`'s `gemm_block::isa` and
+`gemm_tile::isa_rt`.
 
 ### Runtime CPU dispatch (`bem-core/src/dispatch.rs`)
 
