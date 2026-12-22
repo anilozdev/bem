@@ -4,9 +4,35 @@ All notable changes to BitExact-Math (BEM) will be documented in this file.
 
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.5.0"`).
+The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.6.0"`).
 
 ## [Unreleased]
+
+## [0.6.0] - 2026-12-22
+
+### Changed
+
+- **GEMM/GEMV register tiling, runtime kernel choice, and row
+  parallelism.** GEMM packs `B` into `NR`-wide blocks (`NR = 4` on
+  Generic/FMA, `NR = 16` on AVX2/AVX-512, chosen from the cached
+  runtime CPU tier) and evaluates `MR × NR` tiles so each loaded `B`
+  vector is reused across `MR = 4` rows of `A`. `(MC, NC)` panels
+  keep those blocks cache-local. Per output cell the operation
+  sequence is unchanged: leaf lanes `j, j+4, ...`,
+  `(l0+l1)+(l2+l3)`, adjacent-pair tree, `StrictSep`/`StrictFma`
+  MAC. Small shapes keep the v0.5.0 one-row kernels. Default GEMM
+  and GEMV split independent output rows across `std::thread::scope`
+  workers when the problem is large enough to hide spawn overhead;
+  bits do not depend on thread count. Fingerprint SHA-256 is still
+  `0a848b14f3b3a87091c4bed86ceabc6edf05b6691befcefa8e2da4658703d498`.
+- Workspace version is `0.6.0` in the root `Cargo.toml` and
+  `python/pyproject.toml`. Path dependencies match `0.6.0`.
+
+### Added
+
+- `gemm_*_mode_parallel` and `gemv_*_mode_parallel` entry points that
+  take an explicit thread count. Results match the serial `_mode`
+  functions for every `threads >= 1`.
 
 ## [0.5.0] - 2026-12-19
 

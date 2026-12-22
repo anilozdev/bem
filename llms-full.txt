@@ -1,6 +1,6 @@
 # BitExact-Math (BEM) — full overview
 
-BitExact-Math 0.5.0 is a zero-dependency (`std`-only) deterministic
+BitExact-Math 0.6.0 is a zero-dependency (`std`-only) deterministic
 floating-point kernel for Rust, C, and Python. Identical inputs produce
 identical IEEE-754 `to_bits()` patterns across those languages,
 compilers, optimisation levels, and CPU architectures. The license is
@@ -8,7 +8,7 @@ MIT. This file is a self-contained map of the public surface at that
 version. Signatures below are the ones declared in `crates/bem-core`,
 `crates/bem-elem`, `crates/bem-ffi/include/bem.h`, `python/bem_py`,
 and the `bem` CLI. Workspace version: `Cargo.toml`
-`workspace.package.version = "0.5.0"`, matched by
+`workspace.package.version = "0.6.0"`, matched by
 `python/pyproject.toml`.
 
 Published crates (crates.io, docs at `https://docs.rs/<crate>`):
@@ -148,9 +148,12 @@ Row-major. GEMV is `y = A * x` with `A` stored as `rows * cols`.
 GEMM is `C = A * B` with `A` shaped `m * k` and `B` shaped `k * n`;
 the result is `m * n`. The unsuffixed Rust functions use
 `ReductionMode::StrictSep`. The `_mode` functions take the mode
-explicitly. Internally GEMM transposes `B` and reuses a scratch
-buffer; per-cell bits match a scalar dot. A length mismatch panics
-in Rust.
+explicitly. Internally GEMM packs `B` and, on large shapes, evaluates
+`MR × NR` tiles over `(MC, NC)` panels; small shapes keep the one-row
+kernels. Per-cell bits match a scalar dot. Kernel width follows the
+runtime CPU tier. Default entry points may split independent output
+rows across workers when the problem is large enough; bits do not
+depend on thread count. A length mismatch panics in Rust.
 
 C `bem_gemm_*` / `bem_gemv_*` return `BEM_OK` (`0`) or
 `BEM_ERR_INVALID` (`1`). On failure `out` is left untouched. Invalid
@@ -404,10 +407,16 @@ pub fn gemm_f32(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32>;
 pub fn gemm_f64(a: &[f64], b: &[f64], m: usize, k: usize, n: usize) -> Vec<f64>;
 pub fn gemm_f32_mode(a: &[f32], b: &[f32], m: usize, k: usize, n: usize, mode: ReductionMode) -> Vec<f32>;
 pub fn gemm_f64_mode(a: &[f64], b: &[f64], m: usize, k: usize, n: usize, mode: ReductionMode) -> Vec<f64>;
+pub fn gemm_f32_mode_parallel(a: &[f32], b: &[f32], m: usize, k: usize, n: usize, mode: ReductionMode, threads: usize) -> Vec<f32>;
+pub fn gemm_f64_mode_parallel(a: &[f64], b: &[f64], m: usize, k: usize, n: usize, mode: ReductionMode, threads: usize) -> Vec<f64>;
+pub fn gemv_f32_mode_parallel(a: &[f32], x: &[f32], rows: usize, cols: usize, mode: ReductionMode, threads: usize) -> Vec<f32>;
+pub fn gemv_f64_mode_parallel(a: &[f64], x: &[f64], rows: usize, cols: usize, mode: ReductionMode, threads: usize) -> Vec<f64>;
 ```
 
 `gemv_f32`, `gemv_f64`, `gemm_f32`, and `gemm_f64` call the `_mode`
-variant with `ReductionMode::StrictSep`.
+variant with `ReductionMode::StrictSep`. The `_parallel` forms take
+an explicit thread count; output bits match the serial `_mode`
+functions for every `threads >= 1`.
 
 Layer pattern from `README.md` and
 `crates/bem-elem/examples/deterministic_layer.rs`:
@@ -789,7 +798,8 @@ cargo run --release -p bem-bench -- --iters 51 --warmup 5
 | `tests/vectors` | mpmath golden vectors |
 | `tests/differential` | Cross-language and chained-drift suites |
 | `docs/FFI_INTEGRATION.md` | Linking and error-handling guide |
-| `docs/RELEASE_NOTES_v0.5.0.md` | Current release notes |
+| `docs/RELEASE_NOTES_v0.6.0.md` | Current release notes |
+| `docs/RELEASE_NOTES_v0.5.0.md` | v0.5.0 softmax release notes |
 | `docs/RELEASE_NOTES_v0.4.0.md` | v0.4.0 runtime dispatch notes |
 | `docs/RELEASE_NOTES_v0.3.0.md` | v0.3.0 softmax release notes |
 | `ARCHITECTURE.md` | As-built design |

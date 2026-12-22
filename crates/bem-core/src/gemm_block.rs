@@ -298,6 +298,7 @@ pub(crate) fn gemm_row_block16<T: Red>(
 /// Width-16 kernel, compiled for the crate's own target features when
 /// those already include AVX2/AVX-512, and through a `target_feature`
 /// wrapper on baseline x86_64.
+#[inline(always)]
 pub(crate) fn gemm_row_block16_dispatch<T: Red>(
     a_row: &[T],
     bt_block: &[T],
@@ -306,8 +307,32 @@ pub(crate) fn gemm_row_block16_dispatch<T: Red>(
     k: usize,
     mode: ReductionMode,
 ) {
+    gemm_row_block16_dispatch_avx512(
+        a_row,
+        bt_block,
+        c_cells,
+        scratches,
+        k,
+        mode,
+        crate::dispatch::use_avx512_gemm(),
+    );
+}
+
+/// Same as [`gemm_row_block16_dispatch`], using a caller-snapshotted
+/// AVX-512 choice so row workers honour a test-tier override.
+#[inline(always)]
+pub(crate) fn gemm_row_block16_dispatch_avx512<T: Red>(
+    a_row: &[T],
+    bt_block: &[T],
+    c_cells: &mut [T],
+    scratches: &mut [ReductionScratch<T>; 16],
+    k: usize,
+    mode: ReductionMode,
+    avx512: bool,
+) {
     #[cfg(any(target_feature = "avx2", target_feature = "avx512f"))]
     {
+        let _ = avx512;
         gemm_row_block16(a_row, bt_block, c_cells, scratches, k, mode);
     }
     #[cfg(all(
@@ -316,13 +341,14 @@ pub(crate) fn gemm_row_block16_dispatch<T: Red>(
         any(target_arch = "x86", target_arch = "x86_64"),
     ))]
     {
-        isa::gemm_row_block16_runtime(a_row, bt_block, c_cells, scratches, k, mode);
+        isa::gemm_row_block16_runtime(a_row, bt_block, c_cells, scratches, k, mode, avx512);
     }
     #[cfg(all(
         not(any(target_feature = "avx2", target_feature = "avx512f")),
         not(any(target_arch = "x86", target_arch = "x86_64")),
     ))]
     {
+        let _ = avx512;
         gemm_row_block16(a_row, bt_block, c_cells, scratches, k, mode);
     }
 }
@@ -372,13 +398,14 @@ mod isa {
         scratches: &mut [ReductionScratch<T>; 16],
         k: usize,
         mode: ReductionMode,
+        avx512: bool,
     ) {
-        // Safety: `use_wide_gemm` is true only for the AVX2 and AVX-512
-        // tiers, and `set`/`detect` refuse a tier the CPU cannot run.
-        // AVX-512 codegen is used only when AVX-512F+DQ, AVX2, and FMA
-        // are all present.
+        // Safety: the width-16 kernel is entered only when the wide
+        // GEMM tier is selected, and `set`/`detect` refuse a tier the
+        // CPU cannot run. AVX-512 codegen is used only when `avx512`
+        // is true, which requires AVX-512F+DQ, AVX2, and FMA.
         unsafe {
-            if crate::dispatch::use_avx512_gemm() {
+            if avx512 {
                 block16_avx512(a_row, bt_block, c_cells, scratches, k, mode);
             } else {
                 block16_avx2(a_row, bt_block, c_cells, scratches, k, mode);
