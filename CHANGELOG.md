@@ -4,9 +4,36 @@ All notable changes to BitExact-Math (BEM) will be documented in this file.
 
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.6.0"`).
+The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.7.0"`).
 
 ## [Unreleased]
+
+## [0.7.0] - 2026-12-23
+
+### Changed
+
+- **AVX2+FMA and NEON batch lane kernels.** CPUs with AVX2 and FMA
+  but without AVX-512 now run 4-lane `__m256d` kernels for batch
+  `exp` / `ln` / `erf` / `sin` / `cos` (Cody–Waite and Payne–Hanek)
+  and for the double-double `exp` used by `logsumexp` / `softmax` /
+  `log_softmax`. AArch64 runs the same per-lane IEEE-754 sequence on
+  2-lane NEON `float64x2_t` registers, with Dekker products matching
+  the scalar aarch64 path. AVX-512-only operations are replaced with
+  bit-exact equivalents: magic-number ties-to-even rounding,
+  `mul_pow2` scaling, and scalar table loads. Out-of-range, subnormal,
+  NaN/Inf, and special lanes still fall back to the scalar function.
+  Runtime dispatch selects these kernels on a generic build (no
+  `target-cpu=native`). Fingerprint SHA-256 is still
+  `0a848b14f3b3a87091c4bed86ceabc6edf05b6691befcefa8e2da4658703d498`.
+- Workspace version is `0.7.0` in the root `Cargo.toml` and
+  `python/pyproject.toml`. Path dependencies match `0.7.0`.
+
+### Added
+
+- Dispatch tier `Neon` for aarch64 batch transcendentals, plus
+  `use_avx2_batch` / `use_neon_batch`. `--cfg bem_dispatch_tier="neon"`
+  is accepted. Existing `Generic` / `Fma` / `Avx2` / `Avx512` tiers
+  and thread-local test overrides are unchanged.
 
 ## [0.6.0] - 2026-12-22
 

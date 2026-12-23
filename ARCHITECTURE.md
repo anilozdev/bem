@@ -37,8 +37,9 @@ check. Tiers, each a superset of the ones below it:
 |---|---|---|---|
 | Generic | Dekker split | width 4 | interleaved or scalar |
 | Fma | hardware FMA | width 4 | FMA-interleaved (erf) / scalar trig |
-| Avx2 | hardware FMA | width 16, AVX2 codegen | same as Fma |
+| Avx2 | hardware FMA | width 16, AVX2 codegen | AVX2+FMA 4-lane kernels |
 | Avx512 | hardware FMA | width 16, AVX-512 codegen | AVX-512 kernels |
+| Neon | Dekker split | width 4 | NEON 2-lane kernels |
 
 The AVX-512 tier requires AVX-512F, AVX-512DQ, AVX2, and FMA.
 `_mm512_cvtpd_epi64` is `vcvtpd2qq` and `_mm512_and_pd` is `vandps`;
@@ -49,15 +50,17 @@ function that only enables `avx512f` does not inline those intrinsics.
 When the crate is already compiled with the feature
 (`-C target-cpu=native` on x86_64), the query is a constant and does
 not load the atomic. AArch64 has no `target_feature = "fma"` cfg —
-that feature name is x86 — so the tier is the constant `Generic`
-(Dekker products, width-4 GEMM), which is what v0.3.0 compiled there.
-There is no atomic load.
+that feature name is x86 — so scalar `two_prod` stays Dekker and
+GEMM stays width-4. The batch transcendental tier on aarch64 is
+`Neon` (2-lane kernels with Dekker products, matching the scalar
+path). A baseline aarch64 build can still force `Generic` in tests.
 
 CI passes `--cfg bem_dispatch_tier="generic|fma|avx2|avx512"` to force
-one tier for a whole binary. The library does not read an environment
-variable. A baseline x86_64 test binary can force a tier on the
-current thread; that hook is `#[doc(hidden)]` and returns `None` when
-the tier was folded at compile time or the CPU cannot execute it.
+one tier for a whole binary (`neon` is also accepted). The library
+does not read an environment variable. A baseline x86_64 or aarch64
+test binary can force a tier on the current thread; that hook is
+`#[doc(hidden)]` and returns `None` when the tier was folded at
+compile time or the CPU cannot execute it.
 
 Dekker and FMA `two_prod` differ for subnormal error terms and for
 overflow products (`dd.rs`). Production callers do not reach those

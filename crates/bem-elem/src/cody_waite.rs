@@ -56,7 +56,7 @@ pub(crate) fn pi2_limbs() -> &'static [f64; NUM_LIMBS] {
 /// 26-bit π/2 limbs `P1..P10` (260 bits total) for the vectorized
 /// Payne–Hanek-style large-argument reduction (`simd_payne.rs`):
 /// a 26-bit limb times a 26-bit quotient chunk is exact in f64.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) fn pi2_limbs26() -> &'static [f64; 10] {
     static LIMBS: OnceLock<[f64; 10]> = OnceLock::new();
     LIMBS.get_or_init(|| {
@@ -207,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn split26_limbs_sum_to_pi_over_2() {
         let mut sum = DD::ZERO;
         for limb in pi2_limbs26().iter() {

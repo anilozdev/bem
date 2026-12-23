@@ -258,6 +258,21 @@ pub fn erf_f64_batch(inputs: &[f64], out: &mut [f64]) {
             crate::simd_erf::erf_f64_batch_avx512(inputs, out);
             return;
         }
+        if bem_core::use_avx2_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_avx2::erf_f64_batch(inputs, out);
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if bem_core::use_neon_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_neon::erf_f64_batch(inputs, out);
+            return;
+        }
     }
     #[cfg(test)]
     crate::fma_dispatch::note_batch_path(false);

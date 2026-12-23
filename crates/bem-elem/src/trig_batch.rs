@@ -23,6 +23,21 @@ pub fn sin_f64_batch(inputs: &[f64], out: &mut [f64]) {
             crate::simd_trig::sin_f64_batch_avx512(inputs, out);
             return;
         }
+        if bem_core::use_avx2_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_avx2::sin_f64_batch(inputs, out);
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if bem_core::use_neon_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_neon::sin_f64_batch(inputs, out);
+            return;
+        }
     }
     #[cfg(test)]
     crate::fma_dispatch::note_batch_path(false);
@@ -43,6 +58,21 @@ pub fn cos_f64_batch(inputs: &[f64], out: &mut [f64]) {
             #[cfg(test)]
             crate::fma_dispatch::note_batch_path(true);
             crate::simd_trig::cos_f64_batch_avx512(inputs, out);
+            return;
+        }
+        if bem_core::use_avx2_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_avx2::cos_f64_batch(inputs, out);
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if bem_core::use_neon_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_neon::cos_f64_batch(inputs, out);
             return;
         }
     }
