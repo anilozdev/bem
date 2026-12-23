@@ -484,6 +484,7 @@ mod tests {
             bem_core::DispatchTier::Fma,
             bem_core::DispatchTier::Avx2,
             bem_core::DispatchTier::Avx512,
+            bem_core::DispatchTier::Neon,
         ] {
             if !bem_core::tier_supported_by_cpu(tier) {
                 continue;

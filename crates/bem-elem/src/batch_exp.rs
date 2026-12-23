@@ -93,6 +93,21 @@ pub fn exp_f64_batch(inputs: &[f64], out: &mut [f64]) {
             crate::simd_exp::exp_f64_batch_avx512(inputs, out);
             return;
         }
+        if bem_core::use_avx2_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_avx2::exp_f64_batch(inputs, out);
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if bem_core::use_neon_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_neon::exp_f64_batch(inputs, out);
+            return;
+        }
     }
     #[cfg(test)]
     crate::fma_dispatch::note_batch_path(false);
@@ -175,6 +190,20 @@ pub(crate) fn exp_dd_batch4<const FMA: bool>(args: [DD; 4]) -> [DD; 4] {
 /// Fill `out[i] = exp_dd(args[i])` four lanes at a time.
 pub(crate) fn exp_dd_batch(args: &[DD], out: &mut [DD]) {
     debug_assert_eq!(args.len(), out.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bem_core::use_avx2_batch() {
+            crate::simd_avx2::exp_dd_batch(args, out);
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if bem_core::use_neon_batch() {
+            crate::simd_neon::exp_dd_batch(args, out);
+            return;
+        }
+    }
     let (in_full, in_rem) = args.as_chunks::<4>();
     let (out_full, out_rem) = out.as_chunks_mut::<4>();
     for (inp, outp) in in_full.iter().zip(out_full.iter_mut()) {

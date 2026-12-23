@@ -9,8 +9,9 @@
 //! When the crate is compiled with the feature already enabled
 //! (`target-cpu=native` on x86_64), the query folds to a constant and
 //! does not load the atomic. AArch64 has no `target_feature = "fma"`
-//! cfg (`fma` is an x86 feature name), so the tier is the constant
-//! `Generic`: Dekker products and the width-4 GEMM kernel, as in v0.3.0.
+//! cfg (`fma` is an x86 feature name), so scalar `two_prod` stays
+//! Dekker and GEMM stays width-4, as in v0.3.0. The batch
+//! transcendental tier on aarch64 is `Neon` (2-lane kernels).
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -25,10 +26,14 @@ pub enum DispatchTier {
     Generic = 1,
     /// Hardware FMA `two_prod`. GEMM stays width-4. No AVX-512 batches.
     Fma = 2,
-    /// FMA `two_prod` and the width-16 GEMM kernel (AVX2 codegen).
+    /// FMA `two_prod`, width-16 GEMM (AVX2 codegen), AVX2+FMA batches.
+    /// Detected when `avx2` and `fma` are present without AVX-512.
     Avx2 = 3,
     /// FMA `two_prod`, width-16 GEMM (AVX-512 codegen), AVX-512 batches.
     Avx512 = 4,
+    /// AArch64 NEON 2-lane batches. Scalar `two_prod` stays Dekker;
+    /// GEMM stays width-4.
+    Neon = 5,
 }
 
 const CACHE_EMPTY: u8 = 0;
@@ -71,11 +76,16 @@ pub fn compile_time_tier() -> Option<DispatchTier> {
     {
         return Some(DispatchTier::Avx512);
     }
+    #[cfg(bem_dispatch_tier = "neon")]
+    {
+        return Some(DispatchTier::Neon);
+    }
     #[cfg(not(any(
         bem_dispatch_tier = "generic",
         bem_dispatch_tier = "fma",
         bem_dispatch_tier = "avx2",
         bem_dispatch_tier = "avx512",
+        bem_dispatch_tier = "neon",
     )))]
     {
         None
@@ -84,14 +94,29 @@ pub fn compile_time_tier() -> Option<DispatchTier> {
 
 /// `true` when a test can switch tiers on this thread.
 ///
-/// Native x86_64 and non-x86 builds fold the tier to a constant, so
-/// the hot path has no override load. CI `--cfg bem_dispatch_tier`
-/// likewise fixes the tier for the whole binary.
+/// Native x86_64 builds fold the tier to a constant, so the hot path
+/// has no override load. CI `--cfg bem_dispatch_tier` likewise fixes
+/// the tier for the whole binary. Baseline x86_64 and aarch64 stay
+/// selectable so tests can force Generic vs the SIMD batch tier.
 #[inline(always)]
 pub fn dispatch_is_runtime_selectable() -> bool {
-    compile_time_tier().is_none()
-        && cfg!(not(target_feature = "fma"))
-        && cfg!(any(target_arch = "x86", target_arch = "x86_64"))
+    compile_time_tier().is_none() && runtime_selectable_arch()
+}
+
+#[inline(always)]
+fn runtime_selectable_arch() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        cfg!(not(target_feature = "fma"))
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        true
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        false
+    }
 }
 
 fn cpu_has_fma() -> bool {
@@ -142,18 +167,26 @@ pub fn tier_supported_by_cpu(tier: DispatchTier) -> bool {
         DispatchTier::Fma => cpu_has_fma(),
         DispatchTier::Avx2 => cpu_has_fma() && cpu_has_avx2(),
         DispatchTier::Avx512 => cpu_has_avx512_batch(),
+        DispatchTier::Neon => cfg!(target_arch = "aarch64"),
     }
 }
 
 fn detect_tier() -> DispatchTier {
-    if cpu_has_avx512_batch() {
-        DispatchTier::Avx512
-    } else if cpu_has_fma() && cpu_has_avx2() {
-        DispatchTier::Avx2
-    } else if cpu_has_fma() {
-        DispatchTier::Fma
-    } else {
-        DispatchTier::Generic
+    #[cfg(target_arch = "aarch64")]
+    {
+        DispatchTier::Neon
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        if cpu_has_avx512_batch() {
+            DispatchTier::Avx512
+        } else if cpu_has_fma() && cpu_has_avx2() {
+            DispatchTier::Avx2
+        } else if cpu_has_fma() {
+            DispatchTier::Fma
+        } else {
+            DispatchTier::Generic
+        }
     }
 }
 
@@ -162,6 +195,7 @@ fn decode_tier(tag: u8) -> DispatchTier {
         2 => DispatchTier::Fma,
         3 => DispatchTier::Avx2,
         4 => DispatchTier::Avx512,
+        5 => DispatchTier::Neon,
         _ => DispatchTier::Generic,
     }
 }
@@ -194,10 +228,14 @@ pub fn effective_tier() -> DispatchTier {
         return tier;
     }
     // `target_feature = "fma"` is an x86 cfg. AArch64 has no feature
-    // by that name, so v0.3.0 compiled Dekker there. Keep that as a
-    // constant: no atomic load, no `#[target_feature(enable = "fma")]`
-    // (that attribute does not exist on AArch64).
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    // by that name, so scalar `two_prod` stays Dekker. The batch
+    // transcendental kernels use the NEON tier unless a test override
+    // or compile-time cfg selects Generic.
+    #[cfg(target_arch = "aarch64")]
+    {
+        runtime_tier()
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
     {
         #[cfg(target_feature = "fma")]
         {
@@ -272,6 +310,18 @@ pub fn use_avx512_batch() -> bool {
     effective_tier() == DispatchTier::Avx512
 }
 
+/// AVX2+FMA 4-lane batch exp / ln / trig / erf kernels.
+#[inline(always)]
+pub fn use_avx2_batch() -> bool {
+    effective_tier() == DispatchTier::Avx2
+}
+
+/// AArch64 NEON 2-lane batch exp / ln / trig / erf kernels.
+#[inline(always)]
+pub fn use_neon_batch() -> bool {
+    effective_tier() == DispatchTier::Neon
+}
+
 /// AVX-512 codegen for the width-16 GEMM kernel (otherwise AVX2).
 #[inline(always)]
 pub fn use_avx512_gemm() -> bool {
@@ -325,6 +375,8 @@ mod tests {
         assert!(!use_fma());
         assert!(!use_wide_gemm());
         assert!(!use_avx512_batch());
+        assert!(!use_avx2_batch());
+        assert!(!use_neon_batch());
     }
 
     #[test]
@@ -337,6 +389,7 @@ mod tests {
             DispatchTier::Fma,
             DispatchTier::Avx2,
             DispatchTier::Avx512,
+            DispatchTier::Neon,
         ] {
             if !tier_supported_by_cpu(tier) {
                 assert!(force_tier_for_tests(tier).is_none());
@@ -344,12 +397,20 @@ mod tests {
             }
             let _guard = force_tier_for_tests(tier).expect("supported");
             assert_eq!(effective_tier(), tier);
-            assert_eq!(use_fma(), tier != DispatchTier::Generic);
+            assert_eq!(
+                use_fma(),
+                matches!(
+                    tier,
+                    DispatchTier::Fma | DispatchTier::Avx2 | DispatchTier::Avx512
+                )
+            );
             assert_eq!(
                 use_wide_gemm(),
                 matches!(tier, DispatchTier::Avx2 | DispatchTier::Avx512)
             );
             assert_eq!(use_avx512_batch(), tier == DispatchTier::Avx512);
+            assert_eq!(use_avx2_batch(), tier == DispatchTier::Avx2);
+            assert_eq!(use_neon_batch(), tier == DispatchTier::Neon);
         }
     }
 
@@ -369,6 +430,7 @@ mod tests {
             DispatchTier::Fma,
             DispatchTier::Avx2,
             DispatchTier::Avx512,
+            DispatchTier::Neon,
         ] {
             if !tier_supported_by_cpu(tier) {
                 continue;
@@ -389,6 +451,7 @@ mod tests {
             DispatchTier::Fma,
             DispatchTier::Avx2,
             DispatchTier::Avx512,
+            DispatchTier::Neon,
         ] {
             if !tier_supported_by_cpu(tier) {
                 continue;

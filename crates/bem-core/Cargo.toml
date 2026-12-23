@@ -19,5 +19,5 @@ path = "src/lib.rs"
 [lints.rust]
 unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = [
-    'cfg(bem_dispatch_tier, values("generic", "fma", "avx2", "avx512"))',
+    'cfg(bem_dispatch_tier, values("generic", "fma", "avx2", "avx512", "neon"))',
 ] }

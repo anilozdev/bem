@@ -7,10 +7,11 @@
 //! `softmax`, and `log_softmax` sum shifted exponentials in
 //! double-double on the fixed 64-leaf reduction tree (`softmax.rs`).
 //! The crate is `#![deny(unsafe_code)]` except for the isolated
-//! AVX-512 intrinsics modules and `fma_dispatch` (the
-//! `#[target_feature]` calls). Which kernel runs is a runtime tier
-//! on baseline x86_64 (`bem-core` dispatch); the arithmetic is the
-//! same as the v0.3.0 compile-time kernels.
+//! SIMD modules (`simd_*.rs`, including AVX2 and NEON lane kernels)
+//! and `fma_dispatch` (the `#[target_feature]` calls). Which kernel
+//! runs is a runtime tier on baseline x86_64 and aarch64
+//! (`bem-core` dispatch); the arithmetic is the same as the v0.3.0
+//! compile-time kernels.
 
 #![deny(unsafe_code)]
 
@@ -31,11 +32,17 @@ mod ln_batch;
 mod log_pow;
 mod payne_fixed;
 #[cfg(target_arch = "x86_64")]
+mod simd_avx2;
+#[cfg(target_arch = "x86_64")]
 mod simd_erf;
 #[cfg(target_arch = "x86_64")]
 mod simd_exp;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod simd_lane;
 #[cfg(target_arch = "x86_64")]
 mod simd_ln;
+#[cfg(target_arch = "aarch64")]
+mod simd_neon;
 #[cfg(target_arch = "x86_64")]
 mod simd_payne;
 #[cfg(target_arch = "x86_64")]

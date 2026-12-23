@@ -1,6 +1,6 @@
 # BitExact-Math (BEM) — full overview
 
-BitExact-Math 0.6.0 is a zero-dependency (`std`-only) deterministic
+BitExact-Math 0.7.0 is a zero-dependency (`std`-only) deterministic
 floating-point kernel for Rust, C, and Python. Identical inputs produce
 identical IEEE-754 `to_bits()` patterns across those languages,
 compilers, optimisation levels, and CPU architectures. The license is
@@ -8,7 +8,7 @@ MIT. This file is a self-contained map of the public surface at that
 version. Signatures below are the ones declared in `crates/bem-core`,
 `crates/bem-elem`, `crates/bem-ffi/include/bem.h`, `python/bem_py`,
 and the `bem` CLI. Workspace version: `Cargo.toml`
-`workspace.package.version = "0.6.0"`, matched by
+`workspace.package.version = "0.7.0"`, matched by
 `python/pyproject.toml`.
 
 Published crates (crates.io, docs at `https://docs.rs/<crate>`):
@@ -217,14 +217,16 @@ Rust f64 batch functions (`exp_f64_batch`, `ln_f64_batch`,
 `out[i] = f(inputs[i])` and panic if the lengths differ. They are
 bit-identical to the scalar calls. On x86_64 the batch entry checks
 the runtime tier (`bem-core/src/dispatch.rs`): AVX-512F+AVX-512DQ+FMA
-uses the AVX-512 kernels; otherwise `exp` / `ln` interleave four
-evaluations and `sin` / `cos` use a scalar loop. `erf` uses the
-AVX-512 kernel on that tier, the interleaved loop when FMA is
-selected without AVX-512, and a scalar loop on the generic tier
-(`crates/bem-elem/src/erf.rs`). A crate built with the feature
+uses the AVX-512 kernels; AVX2+FMA without AVX-512 uses the 4-lane
+AVX2 kernels; otherwise `exp` / `ln` interleave four evaluations and
+`sin` / `cos` use a scalar loop. `erf` uses the AVX-512 kernel on
+that tier, the AVX2 kernel on the AVX2 tier, the interleaved loop
+when FMA is selected without AVX2, and a scalar loop on the generic
+tier (`crates/bem-elem/src/erf.rs`). A crate built with the feature
 already enabled (`target-cpu=native`) constant-folds the choice.
-AArch64 has no `target_feature = "fma"` cfg and stays on the Dekker
-product, as a constant, matching v0.3.0.
+AArch64 has no `target_feature = "fma"` cfg, so scalar products stay
+Dekker; batch transcendentals use 2-lane NEON kernels with the same
+Dekker sequence.
 
 ### logsumexp, softmax, log_softmax
 
@@ -336,9 +338,10 @@ From v0.3.0:
 
 From v0.1.0, still stated there:
 
-- Double-double evaluation costs more than host `libm`. AVX-512 batch
-  kernels are the fast path on those targets. On targets without
-  AVX-512 the batch APIs fall back to interleaved or scalar loops.
+- Double-double evaluation costs more than host `libm`. AVX-512,
+  AVX2+FMA, and NEON batch kernels are the fast path on those
+  targets. On targets without those ISAs the batch APIs fall back to
+  interleaved or scalar loops.
 - The full `sin_f32` sweep of all `2^32` patterns was not run to
   completion for that release (stride 257 was clean). README records
   `exp_f32`, `erf_f32`, and `tanh_f32` full sweeps at 0 f64-route
@@ -798,7 +801,8 @@ cargo run --release -p bem-bench -- --iters 51 --warmup 5
 | `tests/vectors` | mpmath golden vectors |
 | `tests/differential` | Cross-language and chained-drift suites |
 | `docs/FFI_INTEGRATION.md` | Linking and error-handling guide |
-| `docs/RELEASE_NOTES_v0.6.0.md` | Current release notes |
+| `docs/RELEASE_NOTES_v0.7.0.md` | Current release notes |
+| `docs/RELEASE_NOTES_v0.6.0.md` | v0.6.0 GEMM tiling notes |
 | `docs/RELEASE_NOTES_v0.5.0.md` | v0.5.0 softmax release notes |
 | `docs/RELEASE_NOTES_v0.4.0.md` | v0.4.0 runtime dispatch notes |
 | `docs/RELEASE_NOTES_v0.3.0.md` | v0.3.0 softmax release notes |

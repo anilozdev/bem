@@ -21,8 +21,8 @@ mod scratch;
 #[doc(hidden)]
 pub use dispatch::{
     compile_time_tier, dispatch_is_runtime_selectable, effective_tier, force_tier_for_tests,
-    tier_supported_by_cpu, use_avx512_batch, use_avx512_gemm, use_fma, use_wide_gemm, DispatchTier,
-    DispatchTierGuard,
+    tier_supported_by_cpu, use_avx2_batch, use_avx512_batch, use_avx512_gemm, use_fma,
+    use_neon_batch, use_wide_gemm, DispatchTier, DispatchTierGuard,
 };
 
 pub use fma::{mul_add_fused_f32, mul_add_fused_f64, mul_add_sep_f32, mul_add_sep_f64};

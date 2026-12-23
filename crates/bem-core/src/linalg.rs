@@ -789,6 +789,7 @@ mod tests {
                     crate::DispatchTier::Fma,
                     crate::DispatchTier::Avx2,
                     crate::DispatchTier::Avx512,
+                    crate::DispatchTier::Neon,
                 ] {
                     if !crate::tier_supported_by_cpu(tier) {
                         continue;

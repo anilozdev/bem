@@ -414,6 +414,7 @@ fn end_to_end_matches_across_tiers() {
         DispatchTier::Fma,
         DispatchTier::Avx2,
         DispatchTier::Avx512,
+        DispatchTier::Neon,
     ] {
         if !tier_supported_by_cpu(tier) {
             continue;

@@ -14,6 +14,7 @@ fn supported() -> Vec<DispatchTier> {
         DispatchTier::Fma,
         DispatchTier::Avx2,
         DispatchTier::Avx512,
+        DispatchTier::Neon,
     ]
     .into_iter()
     .filter(|tier| tier_supported_by_cpu(*tier))
@@ -122,7 +123,7 @@ fn batch_matches_scalar_across_tiers() {
 }
 
 #[test]
-fn avx512_tier_selects_avx512_batch_kernel() {
+fn simd_tier_selects_simd_batch_kernel() {
     if !dispatch_is_runtime_selectable() {
         return;
     }
@@ -137,13 +138,98 @@ fn avx512_tier_selects_avx512_batch_kernel() {
         crate::sin_f64_batch(&xs, &mut out);
         crate::cos_f64_batch(&xs, &mut out);
         crate::erf_f64_batch(&xs, &mut out);
-        let (avx, fallback) = crate::fma_dispatch::batch_hits();
-        if tier == DispatchTier::Avx512 {
-            assert_eq!(fallback, 0, "avx512 tier took the fallback path");
-            assert_eq!(avx, 5, "expected one entry per batch kernel, got {avx}");
+        let (simd, fallback) = crate::fma_dispatch::batch_hits();
+        let wants_simd = matches!(
+            tier,
+            DispatchTier::Avx512 | DispatchTier::Avx2 | DispatchTier::Neon
+        );
+        if wants_simd {
+            assert_eq!(fallback, 0, "{tier:?} took the fallback path");
+            assert_eq!(simd, 5, "expected one entry per batch kernel, got {simd}");
         } else {
-            assert_eq!(avx, 0, "{tier:?} entered the AVX-512 kernel");
+            assert_eq!(simd, 0, "{tier:?} entered a SIMD batch kernel");
             assert_eq!(fallback, 5, "{tier:?} fallback hits {fallback}");
         }
+    }
+}
+
+fn splitmix_inputs(n: usize, seed: u64) -> Vec<f64> {
+    let mut state = seed;
+    let mut next = || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    (0..n)
+        .map(|i| {
+            let bits = next();
+            let sign = bits & (1u64 << 63);
+            let exp = 900 + (i as u64 % 200);
+            let mant = bits & ((1u64 << 52) - 1);
+            f64::from_bits(sign | (exp << 52) | mant)
+        })
+        .collect()
+}
+
+#[test]
+fn lane_kernels_match_scalar_on_simd_tiers() {
+    if !dispatch_is_runtime_selectable() {
+        return;
+    }
+    let mut xs = splitmix_inputs(257, 0xA5A5_1234_9E37);
+    xs.extend([
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        0.5,
+        -0.5,
+        700.0,
+        -700.0,
+        700.0001,
+        -700.0001,
+        709.0,
+        -745.0,
+        1e-20,
+        -1e-20,
+        1e6,
+        -1e6,
+        1_048_576.0,
+        -1_048_576.0,
+        1_048_576.1,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+        f64::MIN_POSITIVE,
+        f64::from_bits(1),
+        6.0,
+        -6.0,
+        6.0001,
+        -6.0001,
+    ]);
+    // Boundary-straddling chunks: one lane in range, neighbours out.
+    xs.extend([0.25, 800.0, -0.25, -800.0, 0.1, f64::NAN, 0.2, 1e30]);
+    let positive: Vec<f64> = xs.iter().copied().filter(|x| *x > 0.0).collect();
+    for tier in supported() {
+        if !matches!(
+            tier,
+            DispatchTier::Avx2 | DispatchTier::Avx512 | DispatchTier::Neon
+        ) {
+            continue;
+        }
+        let _guard = force_tier_for_tests(tier).expect("simd tier");
+        assert_batch_matches_scalar(&xs, crate::exp_f64, crate::exp_f64_batch);
+        assert_batch_matches_scalar(&positive, crate::ln_f64, crate::ln_f64_batch);
+        assert_batch_matches_scalar(&xs, crate::sin_f64, crate::sin_f64_batch);
+        assert_batch_matches_scalar(&xs, crate::cos_f64, crate::cos_f64_batch);
+        assert_batch_matches_scalar(&xs, crate::erf_f64, crate::erf_f64_batch);
+        let simd_soft = softmax_bits(&xs);
+        let generic_soft = {
+            let _g = force_tier_for_tests(DispatchTier::Generic).expect("generic");
+            softmax_bits(&xs)
+        };
+        assert_eq!(simd_soft, generic_soft, "{tier:?} softmax diverged");
     }
 }

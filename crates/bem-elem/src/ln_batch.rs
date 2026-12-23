@@ -139,6 +139,21 @@ pub fn ln_f64_batch(inputs: &[f64], out: &mut [f64]) {
             crate::simd_ln::ln_f64_batch_avx512(inputs, out);
             return;
         }
+        if bem_core::use_avx2_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_avx2::ln_f64_batch(inputs, out);
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if bem_core::use_neon_batch() {
+            #[cfg(test)]
+            crate::fma_dispatch::note_batch_path(true);
+            crate::simd_neon::ln_f64_batch(inputs, out);
+            return;
+        }
     }
     #[cfg(test)]
     crate::fma_dispatch::note_batch_path(false);
