@@ -19,6 +19,7 @@ mod activate;
 mod batch_exp;
 mod bigint;
 mod bigint32;
+mod bounds;
 mod cody_waite;
 mod dd;
 #[cfg(test)]
