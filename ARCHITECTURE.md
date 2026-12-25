@@ -176,6 +176,108 @@ trade-off vs full CORE-MATH/rlibm table proofs; the exhaustive-sweep
 CLI (`bem exhaustive`) exists to hunt for counterexamples over the
 whole f32 domain.
 
+## Double-word error bounds
+
+The existing DD operation sequences in `crates/bem-elem/src/dd.rs` are
+unchanged. This section records which published algorithm each
+primitive actually implements, the proven relative error bound when
+one exists, and the domain on which that bound is claimed. Working
+constants and the slack-aware Ziv tests live in
+`crates/bem-elem/src/bounds.rs` for upcoming f32 kernels, scalar f64
+quick paths, and vectorized f64 quick paths.
+
+Notation follows Joldes, Muller, Popescu, *Tight and Rigorous Error
+Bounds for Basic Building Blocks of Double-Word Arithmetic*, ACM TOMS
+2017 (DOI [10.1145/3121432](https://doi.org/10.1145/3121432)):
+`u = 2^{-53}` is the binary64 unit roundoff, and a double-word is a
+pair `(x_h, x_ℓ)` with `x_h = RN(x_h + x_ℓ)`. FMA-backed `two_prod` is
+JMP Algorithm 3; Dekker splitting is the FMA-free `2Prod`. JMP treats
+the two as interchangeable whenever both return the exact product
+pair. Jeannerod, Joldeş, Louvet, Muller, *Extended-Precision FMA Under
+Parameterized Double-Word Overlap*, IEEE ARITH 2026
+(DOI [10.1109/ARITH69512.2026.00012](https://doi.org/10.1109/ARITH69512.2026.00012)),
+bounds FASTFMA_DW kernels that the current Horner routines do **not**
+implement. Graillat, Muller, Ogita, *Computing ab+cd and other
+expressions with correct rounding*, arXiv:2611.30415 (2026), correctly
+round the **sum of two DW numbers**; `DD::to_f64` only rounds one
+pair.
+
+Every proven bound below assumes normalized DW inputs, round-to-nearest
+binary64 arithmetic, and no overflow or underflow. BEM saturation
+paths (`±inf` products mapped to `(±inf, 0)`, signed-zero `to_f64` /
+`to_f32`) and subnormal operands or error terms are **excluded**.
+Muller and Rideau, ACM TOMS 2022, formally checked the 2017 theorems
+and tightened the ties-to-even DW×DW bound; quick-path constants keep
+the 2017 figures.
+
+| Primitive | Algorithm actually executed | Proven / working relative bound | Numeric (`u = 2^{-53}`) | Domain excluded | FMA vs Dekker |
+|---|---|---|---|---|---|
+| `two_sum` | JMP Alg. 2 (Knuth 2Sum) | 0 (error-free pair) | 0 | overflow of `a+b` | unused |
+| `quick_two_sum` | JMP Alg. 1 (Fast2Sum) | 0 if `\|a\| ≥ \|b\|` | 0 | overflow; Fast2Sum precondition | unused |
+| `two_prod_fma` | JMP Alg. 3 (Fast2Mult) | 0 (error-free pair) | 0 | overflow; subnormal error term | FMA |
+| `two_prod_dekker` | Dekker–Veltkamp split, with 2^{-28} prescale | 0 on the same exact-product domain | 0 | overflow of the unscaled split without prescale; subnormal error term | no FMA |
+| `DD::add_f64` | JMP Alg. 4 DWPlusFP | `2 u²` (Thm. 2.2) | `≈ 2.47×10^{-32}` | unnormalized / overflow / underflow / `±inf` | unused |
+| `DD::sub_f64` | `add_f64(-b)` | `2 u²` | `≈ 2.47×10^{-32}` | same as `add_f64` | unused |
+| `DD::add` | JMP Alg. 6 AccurateDWPlusDW | `3 u²/(1−4u) < 3 u² + 13 u³` (Thm. 3.1) | `≈ 3.70×10^{-32}` | sloppy Alg. 5 is **not** used; overflow / underflow / `±inf` | unused |
+| `DD::sub` | `add(o.neg())` | `3 u² + 13 u³` | `≈ 3.70×10^{-32}` | same as `add` | unused |
+| `DD::mul_f64` | JMP Alg. 8 DWTimesFP2 | `3 u²` (Thm. 4.2) | `≈ 3.70×10^{-32}` | overflow product `(±inf, 0)`; underflow | `2Prod` may be FMA; cross term is **not** Alg. 9 |
+| `DD::mul` | JMP Alg. 10 DWTimesDW1 | `7 u²/(1+u)² < 7 u²` (Thm. 5.1) | `≈ 8.63×10^{-32}` | overflow product; underflow; `lo_x lo_y` is dropped | both tiers run Alg. 10, not Alg. 11/12 |
+| `DD::div_f64` | three-round QD-style DW÷FP | working `4 u²` (not JMP Alg. 15) | `≈ 4.93×10^{-32}` | zero / non-normal divisor; overflow / underflow | `mul_f64` product only |
+| `DD::div` | three-round QD `accurate_div` | working `8 u²` (not JMP Alg. 16/17/18) | `≈ 9.86×10^{-32}` | zero / non-normal divisor; overflow / underflow | `mul_f64` product only |
+| `DD::div_compensated` | two-round residual + `Fast2Sum(q1,q2)` | working `16 u²` (not JMP Alg. 17) | `≈ 1.97×10^{-31}` | same as `div` | `two_prod` only |
+| `polyval_compensated` | compensated DW Horner (`2Prod`+`2Sum`+error word) | working `(4+2n) u²` if well-conditioned | degree 11: `≈ 3.20×10^{-31}` | ill-conditioned cancellation; overflow / underflow | `2Prod` may be FMA; **not** FASTFMA_DW |
+| `polyval_compensated_qts` | same, Fast2Sum under `\|coeff.hi\| > \|p x\|` | same working bound | same | Fast2Sum precondition; series ranges in the `dd.rs` comment | same |
+| `DD::sqrt` | 4 Newton steps from `sqrt(hi)` | working `8 u²` | `≈ 9.86×10^{-32}` | `a ≤ 0`; non-normal intermediates | inherits `div` / `add` |
+| `DD::to_f64` | `RN(hi+lo)` of one pair | `< u` versus the pair | `≈ 1.11×10^{-16}` | not a CR rounding of a DW op; signed zero; overflowed product | unused |
+| `DD::to_f32` | midpoint / neighbour test on the pair | `≤ 2^{-24}` versus the pair | `≈ 5.96×10^{-8}` | NaN / Inf / signed zero; not a CR rounding of a DW op | unused |
+
+JMP Algorithm 15 (DWDivFP3) has proven bound `3 u²`, and Algorithms
+16/17 (two-round DW÷DW) have proven bound `15 u² + 56 u³`. Those
+sequences are not the ones `dd.rs` runs. The three-round divider is
+more accurate in the measured samples (about `2.3 u²` for `div` and
+`0.5 u²` for `div_f64` against mpmath) but the table records a
+conservative working bound until a theorem for that exact sequence is
+adopted. A working bound that is too small would make a Ziv test
+accept a misrounding.
+
+### Composing a quick-path ε
+
+A Ziv rounding test needs a proven (or conservative working) relative
+bound `ε` on the value that will be rounded. The helpers in
+`bounds.rs` compose bounds and then test whether the computed pair,
+inflated by that slack, still lies strictly inside one rounding bin.
+
+1. **f32 kernels (upcoming #9).** Evaluate the existing DD kernel, or
+   a cheaper DW subset, and take `ε` as the composition of the
+   primitives actually executed (for example `mul` then `add`:
+   `compose_rel_mul` is not required for a pure Horner, but a product
+   of two DW approximations uses `ε_x + ε_y + ε_x ε_y`). Convert the
+   relative bound to an absolute slack with `abs_error_bound`. Call
+   `ziv_round_f32(hi, lo, ε)`. If the inflated pair stays strictly
+   between the two binary32 midpoints adjacent to `to_f32(hi, lo)`,
+   that rounding is the correctly rounded binary32 value of the true
+   real result. If a midpoint is inside the slack, fall back to the
+   current DD path and `to_f32`.
+2. **Scalar f64 quick paths (upcoming #10).** Same test with
+   `ziv_round_f64`. Binary64 midpoints need 54 significand bits, so
+   the helper stores each midpoint as an exact DW pair. `to_f64`
+   alone is **not** a Ziv test: it correctly rounds the pair, not the
+   true real result. Graillat–Muller–Ogita Algorithms 8 and 9
+   correctly round `(x_h + x_ℓ) + (y_h + y_ℓ)` and are the reference
+   for a later correctly-rounded DW+DW final step; they are not
+   wired into the current kernels.
+3. **Vectorized f64 quick paths (upcoming #16).** Each lane carries
+   its own `(hi, lo)` and the same scalar `ε`. A lane that fails
+   `ziv_f64_unambiguous` falls back independently. The proven domain
+   is per-lane: a lane whose intermediates overflow, underflow, or
+   become subnormal must take the accurate path even if neighbouring
+   lanes succeed.
+
+The composition is only valid on the domain of every primitive in the
+chain. Saturation, signed zeros, NaNs, and subnormals stay on the
+existing special-case exits and are outside the ε used by the Ziv
+test.
+
 ## Python bridge
 
 `bem_py` loads `bem.dll`/`libbem.so`/`libbem.dylib` (env `BEM_LIB`, or

@@ -6,6 +6,18 @@
 //! on every platform and optimisation level — and can be mirrored exactly
 //! by the pure-Python reference in `python/bem_py/reference.py`, which
 //! performs the same operations in the same order.
+//!
+//! Relative-error bounds for the primitives below are collected in
+//! [`crate::bounds`] and in `ARCHITECTURE.md` (section “Double-word
+//! error bounds”). They follow M. Joldes, J.-M. Muller, V. Popescu,
+//! *Tight and Rigorous Error Bounds for Basic Building Blocks of
+//! Double-Word Arithmetic*, ACM TOMS 2017, with `u = 2^{-53}`.
+//! Those theorems assume normalized double-word inputs, no overflow
+//! and no underflow. Saturation paths in this file (`±inf` products,
+//! signed zeros) and subnormal regimes are **outside** the claimed
+//! domain. FMA versus Dekker `two_prod` does not change which JMP
+//! algorithm `mul` / `mul_f64` implement: the cross terms stay
+//! separately rounded.
 
 use std::cmp::Ordering;
 use std::sync::OnceLock;
@@ -27,7 +39,12 @@ fn split(a: f64) -> (f64, f64) {
     (hi, a - hi)
 }
 
-/// Knuth's two-sum: `(s, e)` with `s = fl(a + b)`, `e` the exact error.
+/// Knuth's two-sum (JMP Algorithm 2): `(s, e)` with `s = fl(a + b)`,
+/// `e` the exact error.
+///
+/// Error-free on overflow-free inputs: `s + e = a + b`. Relative error
+/// of the pair is 0. No magnitude precondition. Overflow of `a + b`
+/// produces a non-finite `s` and is outside the DW theorems.
 #[inline]
 pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
     let s = a + b;
@@ -36,9 +53,14 @@ pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
     (s, e)
 }
 
-/// Quick two-sum, valid when `|a| >= |b|`.
+/// Quick two-sum (Dekker Fast2Sum, JMP Algorithm 1), valid when `|a| >= |b|`.
+///
+/// Error-free: `s + e = a + b` exactly, provided the addition does not
+/// overflow. Relative error of the pair is 0 on that domain. Subnormals
+/// are allowed by the algorithm itself, but the DW theorems that call
+/// Fast2Sum assume a normal, overflow-free regime.
 #[inline]
-fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
+pub(crate) fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
     let s = a + b;
     let e = b - (s - a);
     (s, e)
@@ -52,8 +74,10 @@ fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
 /// domain their callers actually reach (bounded series/reduction
 /// operands), so the resulting `(p, e)` pair — and therefore every DD
 /// result built on it — is bit-identical either way there; only the
-/// speed differs. Remaining divergences, pinned down by the parity
-/// stress suite in `dd_parity_tests.rs`:
+/// speed differs. JMP treats both as interchangeable `2Prod` and the
+/// published DW multiply/divide bounds do not depend on which form is
+/// used, provided the pair is exact. Remaining divergences, pinned
+/// down by the parity stress suite in `dd_parity_tests.rs`:
 ///
 /// * Split overflow with finite product is handled by prescaling
 ///   (see `two_prod_dekker`), so the error term stays exact there
@@ -66,6 +90,11 @@ fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
 ///   ±0 sign difference on a zero error term. Neither regime is
 ///   reachable from production callers' bounded ranges with
 ///   operands that keep the product normal.
+///
+/// Proven status: error-free (`p + e = a b`) when the product is
+/// normal and the error term does not underflow (Nievergelt 2003;
+/// JMP Algorithm 3). Relative error of the pair is 0 on that domain.
+/// FMA form. The Dekker form is [`two_prod_dekker`].
 #[inline(always)]
 pub(crate) fn two_prod_fma(a: f64, b: f64) -> (f64, f64) {
     let p = a * b;
@@ -79,6 +108,12 @@ pub(crate) fn two_prod_fma(a: f64, b: f64) -> (f64, f64) {
 /// rescaled by 2^28 per scaled operand — identical significands,
 /// so the Dekker identities carry over and the result matches the
 /// FMA form (up to the documented subnormal error-term ulp).
+///
+/// Proven status: error-free on the same normal, overflow-free
+/// product domain as [`two_prod_fma`], including the prescaled
+/// split for `|a|` or `|b|` above ~2^997. Relative error of the
+/// pair is 0 there. Subnormal error terms are excluded from the
+/// JMP DW theorems.
 #[inline(always)]
 pub(crate) fn two_prod_dekker(a: f64, b: f64) -> (f64, f64) {
     let p = a * b;
@@ -194,6 +229,19 @@ impl DD {
         }
     }
 
+    /// Accurate DW+DW addition: JMP Algorithm 6 (AccurateDWPlusDW).
+    ///
+    /// Sequence: `2Sum(hi, o.hi)`, `2Sum(lo, o.lo)`, add the high
+    /// error to the low sum, Fast2Sum, add the remaining low error,
+    /// Fast2Sum. This is **not** the sloppy Algorithm 5.
+    ///
+    /// Proven relative error (Theorem 3.1, `p ≥ 6`):
+    /// `3 u² / (1 − 4u) < 3 u² + 13 u³` with `u = 2^{-53}`
+    /// (`≈ 3.70 × 10^{-32}`). The previously published `2 u²` bound
+    /// is incorrect. Domain: normalized inputs, finite normal
+    /// intermediates, no overflow/underflow. The `±inf` / NaN
+    /// short-circuit at the top of this function is outside that
+    /// domain. FMA is unused.
     #[inline]
     pub fn add(self, o: DD) -> DD {
         if self.hi.is_infinite() || o.hi.is_infinite() {
@@ -215,6 +263,13 @@ impl DD {
         DD { hi, lo }
     }
 
+    /// DW+FP addition: JMP Algorithm 4 (DWPlusFP).
+    ///
+    /// Sequence: `2Sum(hi, b)`, add `lo`, Fast2Sum. Proven relative
+    /// error (Theorem 2.2): `2 u²` (`≈ 2.47 × 10^{-32}`),
+    /// asymptotically optimal. Domain: normalized DW input, finite
+    /// normal intermediates. The `±inf` short-circuit is excluded.
+    /// FMA is unused.
     #[inline]
     pub fn add_f64(self, b: f64) -> DD {
         if self.hi.is_infinite() || b.is_infinite() {
@@ -233,16 +288,36 @@ impl DD {
         DD { hi, lo }
     }
 
+    /// DW+DW subtraction: `add(o.neg())`. Same proven bound as
+    /// [`DD::add`] (JMP Algorithm 6 / Theorem 3.1): `3 u² + 13 u³`.
+    /// Sign changes are exact, so the domain is that of `add`.
     #[inline]
     pub fn sub(self, o: DD) -> DD {
         self.add(o.neg())
     }
 
+    /// DW−FP subtraction: `add_f64(-b)`. Same proven bound as
+    /// [`DD::add_f64`] (JMP Algorithm 4 / Theorem 2.2): `2 u²`.
     #[inline]
     pub fn sub_f64(self, b: f64) -> DD {
         self.add_f64(-b)
     }
 
+    /// DW×DW multiplication: JMP Algorithm 10 (DWTimesDW1).
+    ///
+    /// Sequence: `2Prod(hi, o.hi)`, then
+    /// `e + (hi * o.lo + lo * o.hi)`, Fast2Sum. The cross terms are
+    /// separately rounded multiplies, so this is Algorithm 10 on
+    /// **both** Dekker and FMA `two_prod` tiers — not Algorithm 11
+    /// (one FMA cross term) and not Algorithm 12 (includes `lo*lo`).
+    ///
+    /// Proven relative error (Theorem 5.1): `7 u² / (1+u)² < 7 u²`
+    /// (`≈ 8.63 × 10^{-32}`). Muller–Rideau, ACM TOMS 2022, give
+    /// `5 u²` under ties-to-even; the 2017 constant is the one
+    /// recorded for quick paths. Domain: normalized inputs, finite
+    /// normal product. An overflowed product returns `(±inf, 0)`
+    /// and is excluded. Dekker vs FMA: same algorithm, same bound,
+    /// bit-identical on the production domain (see [`two_prod_fma`]).
     #[inline(always)]
     pub fn mul(self, o: DD) -> DD {
         self.mul_at::<{ cfg!(target_feature = "fma") }>(o)
@@ -261,6 +336,16 @@ impl DD {
         DD { hi, lo }
     }
 
+    /// DW×FP multiplication: JMP Algorithm 8 (DWTimesFP2).
+    ///
+    /// Sequence: `2Prod(hi, b)`, `e + lo * b`, Fast2Sum. The last
+    /// cross term is a rounded multiply followed by an add, not the
+    /// FMA form of Algorithm 9, even when `two_prod` uses FMA.
+    ///
+    /// Proven relative error (Theorem 4.2): `3 u²`
+    /// (`≈ 3.70 × 10^{-32}`). Domain: normalized DW, finite normal
+    /// product. Overflow returns `(±inf, 0)` and is excluded.
+    /// Dekker vs FMA `two_prod`: interchangeable `2Prod`, same bound.
     #[inline(always)]
     pub fn mul_f64(self, b: f64) -> DD {
         self.mul_f64_at::<{ cfg!(target_feature = "fma") }>(b)
@@ -277,6 +362,20 @@ impl DD {
         DD { hi, lo }
     }
 
+    /// Three-round DW÷DW division (Bailey–Hida–Li / QD `accurate_div`).
+    ///
+    /// Sequence: `q1 = hi / o.hi`; residual `self − o * q1` by full
+    /// DD multiply-subtract; `q2` from the residual; second residual;
+    /// `q3`; then `Fast2Sum(q1, q2)` and `Fast2Sum(s, e + q3)`.
+    ///
+    /// This is **not** JMP Algorithm 15 (DW÷FP), **not** Algorithm
+    /// 16/17 (two-round DW÷DW, proven `15 u² + 56 u³`), and **not**
+    /// Algorithm 18 (FMA Newton reciprocal). No JMP theorem is
+    /// claimed for this exact three-round sequence. Quick paths use
+    /// the conservative working bound `8 u²` in [`crate::bounds::EPS_DW_DIV`].
+    /// Domain: normalized inputs, nonzero finite normal divisor,
+    /// finite normal quotients. FMA only affects the `two_prod`
+    /// inside `mul_f64`.
     #[inline(always)]
     pub fn div(self, o: DD) -> DD {
         self.div_at::<{ cfg!(target_feature = "fma") }>(o)
@@ -294,6 +393,12 @@ impl DD {
         DD { hi, lo }
     }
 
+    /// Three-round DW÷FP division, the scalar-divisor analogue of
+    /// [`DD::div`]. Not JMP Algorithm 13/14/15 (those are two-round
+    /// DWDivFP with proven bounds `3.5 u²` / `3.5 u²` / `3 u²`).
+    /// Working bound for quick paths: `4 u²`
+    /// ([`crate::bounds::EPS_DW_DIV_F64`]). Domain: normalized DW,
+    /// nonzero finite normal divisor.
     #[inline(always)]
     pub fn div_f64(self, b: f64) -> DD {
         self.div_f64_at::<{ cfg!(target_feature = "fma") }>(b)
@@ -318,6 +423,17 @@ impl DD {
     /// rounding error into a single f64 error word `e`. The result is
     /// accurate to ~2^-100 relative — DD-class accuracy at roughly
     /// half the operation count of DD multiply-add steps.
+    ///
+    /// This is **not** an ARITH 2026 FASTFMA_DW kernel (Jeannerod–
+    /// Joldeş–Louvet–Muller): each step is `2Prod` + `2Sum` plus a
+    /// rounded error-word update, not the FMA Horner of that paper.
+    /// FASTFMA_DW under `|c_h| ≥ 2 |a_h b_h|` and overlap `1/2` has
+    /// proven relative error `11 u² / (1 − 6u − u²)`; that bound
+    /// applies only if a future quick path adopts that algorithm.
+    /// Working bound on well-conditioned degree-`n` inputs:
+    /// [`crate::bounds::eps_polyval_compensated`]. Ill-conditioned
+    /// evaluation needs the condition-number factor. Domain:
+    /// finite normal Horner intermediates.
     /// This entry uses the compile-time product; dispatched kernels
     /// call [`DD::polyval_compensated_at`].
     #[inline(always)]
@@ -350,6 +466,9 @@ impl DD {
     /// coefficient ratio. Quick two-sum then returns the
     /// identical exact `(sum, sigma)` as Knuth two-sum at
     /// 3 flops instead of 6, with no branch.
+    /// Same algorithm family and working bound as
+    /// [`DD::polyval_compensated`]; Fast2Sum is exact under the
+    /// stated magnitude precondition. Not FASTFMA_DW.
     /// This entry uses the compile-time product; dispatched kernels
     /// call [`DD::polyval_compensated_qts_at`].
     #[inline(always)]
@@ -374,10 +493,15 @@ impl DD {
     }
 
     /// Two-round DD division: `q1` from the leading words, residual
-    /// `self - o*q1` assembled exactly from the `two_prod`/`two_sum`
-    /// error terms, then `q2` from the residual. Accurate to a few DD
-    /// ulps (vs ~1 for the three-round `div`) at roughly half the
-    /// operation count — used for `ln`'s `(m-1)/(m+1)` quotient.
+    /// `self - o*q1` assembled from the `two_prod`/`two_sum` error
+    /// terms, then `q2` from the residual. Used for `ln`'s
+    /// `(m-1)/(m+1)` quotient.
+    ///
+    /// Not JMP Algorithm 17: the residual uses `2Prod(q1, o.hi)`
+    /// plus a rounded `q1 * o.lo`, not DWTimesFP1, and the second
+    /// correction is `Fast2Sum(q1, q2)` without a third term.
+    /// Working bound `16 u²` ([`crate::bounds::EPS_DW_DIV_COMPENSATED`]).
+    /// Domain: normalized inputs, nonzero finite normal divisor.
     /// Compile-time two-round division. The dispatched kernels call
     /// [`DD::div_compensated_at`].
     #[inline(always)]
@@ -407,6 +531,16 @@ impl DD {
 
     /// Correctly-rounded `f64` conversion: `hi + lo` is the exact real
     /// value of the pair, so a single f64 addition rounds it correctly.
+    ///
+    /// Relative error versus the **pair** is at most `u/(1+u) < u`.
+    /// This does **not** correctly round the true real result of a
+    /// preceding DW operation: if that result lies within the DW
+    /// error bound of an `f64` midpoint, `hi+lo` may round the wrong
+    /// way. Graillat, Muller, Ogita, arXiv:2611.30415 (2026), give
+    /// high-level algorithms (CR-DWPlusDW) for the correctly rounded
+    /// sum of two DW numbers; this function is ordinary IEEE
+    /// addition of one pair. Signed-zero and overflowed-product
+    /// short-circuits are outside the relative-error claim.
     #[inline]
     pub fn to_f64(self) -> f64 {
         if self.hi == 0.0 {
@@ -428,6 +562,13 @@ impl DD {
     /// take the f64-rounded candidate (within 1 f32 ulp of the truth),
     /// then compare the exact pair against the two midpoints adjacent to
     /// the candidate and step to a neighbour / break the tie to even.
+    ///
+    /// The conversion is correctly rounded with respect to the
+    /// **pair's** exact real value (relative error ≤ `2^{-24}` versus
+    /// that pair). A preceding DW operation's true real result is
+    /// correctly rounded to binary32 only when the pair's proven
+    /// error bound cannot reach an `f32` midpoint — the Ziv test in
+    /// [`crate::bounds::ziv_round_f32`].
     pub fn to_f32(self) -> f32 {
         if self.hi.is_nan() {
             return f32::NAN;
@@ -491,6 +632,13 @@ impl DD {
     }
 
     /// Newton iteration for `sqrt(a)` in double-double.
+    ///
+    /// Four steps of `x ← (x + a/x)/2` from `sqrt(hi)`. Not a JMP
+    /// building block. Working relative bound `8 u²`
+    /// ([`crate::bounds::EPS_DW_SQRT`]) on positive normalized
+    /// inputs whose Newton intermediates stay finite and normal.
+    /// Zero, negative, and non-finite arguments are outside that
+    /// claim (`sqrt(0)` returns `(0, 0)`).
     pub fn sqrt(self) -> DD {
         if self.is_zero() {
             return DD::ZERO;

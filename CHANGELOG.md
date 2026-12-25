@@ -4,9 +4,36 @@ All notable changes to BitExact-Math (BEM) will be documented in this file.
 
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.7.0"`).
+The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.8.0"`).
 
 ## [Unreleased]
+
+## [0.8.0] - 2026-12-25
+
+### Added
+
+- **Rigorous double-word error bounds.** Every primitive in
+  `crates/bem-elem/src/dd.rs` is mapped to the algorithm it actually
+  executes: Knuth 2Sum / Fast2Sum, FMA or Dekker `2Prod`, JMP 2017
+  DWPlusFP (Alg. 4), AccurateDWPlusDW (Alg. 6), DWTimesFP2 (Alg. 8),
+  and DWTimesDW1 (Alg. 10). Proven relative bounds in `u = 2^{-53}`
+  are stated next to the code and in `ARCHITECTURE.md`. Three-round
+  `div` / `div_f64`, two-round `div_compensated`, compensated Horner,
+  and Newton `sqrt` are documented as **not** the JMP division or
+  ARITH 2026 FASTFMA_DW sequences; they carry conservative working
+  bounds. `bounds.rs` publishes those constants and slack-aware Ziv
+  tests for upcoming f32 and f64 quick paths. Existing DD operation
+  sequences are unchanged. Fingerprint SHA-256 is still
+  `0a848b14f3b3a87091c4bed86ceabc6edf05b6691befcefa8e2da4658703d498`.
+- Adversarial unit tests (including the JMP 2017 add and multiply
+  examples) and `tests/differential/dd_error_bounds.py` check measured
+  relative errors against a high-precision oracle on cancellation,
+  near-overlapping limbs, and exponents near `2^{±900}`.
+
+### Changed
+
+- Workspace version is `0.8.0` in the root `Cargo.toml` and
+  `python/pyproject.toml`. Path dependencies match `0.8.0`.
 
 ## [0.7.0] - 2026-12-23
 

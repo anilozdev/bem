@@ -16,7 +16,9 @@ The original design document is [`start-plan.md`](start-plan.md); the
 as-built architecture is in [`ARCHITECTURE.md`](ARCHITECTURE.md), and
 repo-specific gotchas for agents are in [`AGENTS.md`](AGENTS.md).
 Release history: [`CHANGELOG.md`](CHANGELOG.md). Current notes
-(v0.7.0): [`docs/RELEASE_NOTES_v0.7.0.md`](docs/RELEASE_NOTES_v0.7.0.md).
+(v0.8.0): [`docs/RELEASE_NOTES_v0.8.0.md`](docs/RELEASE_NOTES_v0.8.0.md).
+v0.7.0 notes:
+[`docs/RELEASE_NOTES_v0.7.0.md`](docs/RELEASE_NOTES_v0.7.0.md).
 v0.6.0 notes:
 [`docs/RELEASE_NOTES_v0.6.0.md`](docs/RELEASE_NOTES_v0.6.0.md).
 v0.5.0 notes:
