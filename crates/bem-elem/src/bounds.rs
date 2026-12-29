@@ -159,7 +159,13 @@ pub(crate) fn ziv_f64_unambiguous(hi: f64, lo: f64, err_bound: f64) -> bool {
 fn ulp_normal_f64(x: f64) -> f64 {
     let bits = x.to_bits();
     let exp = ((bits >> 52) & 0x7ff) as i32;
-    crate::dd::mul_pow2(1.0, exp - 1023 - 52)
+    // For unbiased exponent ≥ −969 the ulp is itself a normal power
+    // of two, so a bit construct replaces the `mul_pow2` loop.
+    if exp > 52 {
+        f64::from_bits(((exp - 52) as u64) << 52)
+    } else {
+        crate::dd::mul_pow2(1.0, exp - 1023 - 52)
+    }
 }
 
 /// Distance from `y` down to the midpoint with the next-smaller
@@ -197,10 +203,12 @@ fn f64_bin_gaps(y: f64) -> Option<(f64, f64)> {
 /// condition as [`ziv_round_f64`], expressed with ulp gaps instead of
 /// double-word midpoint compares.
 ///
-/// `A` is inflated by `32 u² |y|` so the rounded comparisons of `e`
-/// and `A` cannot accept a value the exact test would reject. The
-/// inflation is negligible next to a half-ulp gap (`≈ 2^{-53}|y|`).
-/// A rejection is always safe: the caller falls back.
+/// When `|lo| ≤ ulp(hi)/2` (the DW normalisation invariant),
+/// `y − hi` is exact and `e = lo − (y − hi)` is the exact residual,
+/// so a Knuth two-sum is unnecessary. `A` uses the multiply form
+/// `mag · ε · (1 + 2ε)`, which is ≥ `mag · ε / (1 − ε)` for
+/// `ε ≤ 1/2`, plus `32 u² |y|` so rounded comparisons cannot accept
+/// a value the exact test would reject. A rejection is always safe.
 ///
 /// Returns `RN(hi+lo)` on success. Non-finite, zero, and subnormal
 /// candidates return `None`.
@@ -209,20 +217,32 @@ pub(crate) fn ziv_round_f64_ulp(hi: f64, lo: f64, err_bound: f64) -> Option<f64>
     if !hi.is_finite() || !lo.is_finite() {
         return None;
     }
-    let (y, e) = crate::dd::two_sum(hi, lo);
-    let (gap_down, gap_up) = f64_bin_gaps(y)?;
-    // Inflate the relative bound before converting to absolute slack
-    // so the division in `abs_error_bound` cannot undershoot.
+    let y = hi + lo;
+    if !y.is_finite() || y == 0.0 || y.abs() < f64::MIN_POSITIVE {
+        return None;
+    }
     let inflated = if err_bound <= 0.0 {
         0.0
     } else {
         err_bound * (1.0 + 8.0 * U_F64) + 8.0 * U2_F64
     };
-    let mut abs_err = abs_error_bound(hi, lo, inflated);
+    let mag = hi.abs() + lo.abs();
+    // 1/(1−ε) ≤ 1+2ε for ε ≤ 1/2.
+    let abs_err = mag * inflated * (1.0 + 2.0 * inflated) + 32.0 * U2_F64 * y.abs();
     if !abs_err.is_finite() {
         return None;
     }
-    abs_err += 32.0 * U2_F64 * y.abs();
+    let e = lo - (y - hi);
+    let ulp = ulp_normal_f64(y);
+    let half = 0.5 * ulp;
+    // Common case: y is not a power of two, so both gaps are half an ulp.
+    if y.abs().to_bits() & ((1u64 << 52) - 1) != 0 {
+        if e.abs() + abs_err < half {
+            return Some(y);
+        }
+        return None;
+    }
+    let (gap_down, gap_up) = f64_bin_gaps(y)?;
     if e - abs_err > -gap_down && e + abs_err < gap_up {
         Some(y)
     } else {
@@ -238,9 +258,21 @@ pub(crate) fn ziv_round_f64_ulp_abs(hi: f64, lo: f64, abs_err: f64) -> Option<f6
     if !hi.is_finite() || !lo.is_finite() || !abs_err.is_finite() || abs_err < 0.0 {
         return None;
     }
-    let (y, e) = crate::dd::two_sum(hi, lo);
-    let (gap_down, gap_up) = f64_bin_gaps(y)?;
+    let y = hi + lo;
+    if !y.is_finite() || y == 0.0 || y.abs() < f64::MIN_POSITIVE {
+        return None;
+    }
     let padded = abs_err + 32.0 * U2_F64 * y.abs() + 8.0 * U_F64 * abs_err;
+    let e = lo - (y - hi);
+    let ulp = ulp_normal_f64(y);
+    let half = 0.5 * ulp;
+    if y.abs().to_bits() & ((1u64 << 52) - 1) != 0 {
+        if e.abs() + padded < half {
+            return Some(y);
+        }
+        return None;
+    }
+    let (gap_down, gap_up) = f64_bin_gaps(y)?;
     if e - padded > -gap_down && e + padded < gap_up {
         Some(y)
     } else {

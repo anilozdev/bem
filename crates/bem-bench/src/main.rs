@@ -113,6 +113,24 @@ fn main() -> ExitCode {
         Format::Table => print!("{}", format_table(&results)),
         Format::Csv => print!("{}", format_csv(&results)),
     }
+    let check_fallback = cli
+        .filter
+        .as_deref()
+        .is_none_or(|f| f.contains("elem_exp") || f.contains("elem_ln") || f.contains("quick"));
+    if check_fallback {
+        let (exp_rate, ln_rate, ea, ef, la, lf) = bench_elem::measure_quick_fallback();
+        eprintln!(
+            "quick-path fallback: exp {exp_rate:.4} ({ef}/{ea}), ln {ln_rate:.4} ({lf}/{la})"
+        );
+        if exp_rate >= bench_elem::EXP_FALLBACK_LIMIT || ln_rate >= bench_elem::LN_FALLBACK_LIMIT {
+            eprintln!(
+                "error: fallback rate exceeds threshold (exp < {}, ln < {})",
+                bench_elem::EXP_FALLBACK_LIMIT,
+                bench_elem::LN_FALLBACK_LIMIT
+            );
+            return ExitCode::from(1);
+        }
+    }
     ExitCode::SUCCESS
 }
 

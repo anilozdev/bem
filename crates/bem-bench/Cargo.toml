@@ -16,4 +16,4 @@ unsafe_code = "forbid"
 
 [dependencies]
 bem-core = { version = "0.8.0", path = "../bem-core" }
-bem-elem = { version = "0.8.0", path = "../bem-elem" }
+bem-elem = { version = "0.8.0", path = "../bem-elem", features = ["quick_stats"] }
