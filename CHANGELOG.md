@@ -4,9 +4,38 @@ All notable changes to BitExact-Math (BEM) will be documented in this file.
 
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.8.0"`).
+The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.9.0"`).
 
 ## [Unreleased]
+
+## [0.9.0] - 2026-12-29
+
+### Added
+
+- **Ziv-style scalar quick paths for `exp_f64` and `ln_f64`.** Each
+  call first evaluates a small L1-resident table plus a mixed-precision
+  polynomial, then accepts the rounded `f64` only when a slack-aware
+  test proves that the existing double-double kernel would round to
+  the same bits. The fallback is the unchanged DD kernel, so every
+  output stays bit-identical. `ε_quick` is composed from the
+  `bounds.rs` lemmas; the rounding test uses
+  `ε_quick + ε_DD`. Fallback counters are compiled only for tests and
+  the `quick_stats` feature. `bem-bench` fails if the measured
+  fallback rate exceeds 5 % (`exp`) or 20 % (`ln`). An old-vs-new
+  differential test covers all binades, subnormals, specials, and
+  hard cases (20 000 draws in CI, 2 000 000 in the ignored long
+  test). The `exp` quick path is limited to `-630 < x < 709`, so
+  both the quick and DD double-word results stay in the normal
+  range; values outside that window use the unchanged DD kernel.
+  Fingerprint SHA-256 is still
+  `0a848b14f3b3a87091c4bed86ceabc6edf05b6691befcefa8e2da4658703d498`.
+- Cheaper ulp forms of the binary64 Ziv test
+  (`ziv_round_f64_ulp`, `ziv_round_f64_ulp_abs`) for the quick paths.
+
+### Changed
+
+- Workspace version is `0.9.0` in the root `Cargo.toml` and
+  `python/pyproject.toml`. Path dependencies match `0.9.0`.
 
 ## [0.8.0] - 2026-12-25
 

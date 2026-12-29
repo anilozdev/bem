@@ -9,9 +9,16 @@
 use crate::harness::{compare, should_run, BenchConfig, BenchResult, Rng};
 use bem_elem::{
     cos_f64, cos_f64_batch, erf_f64, erf_f64_batch, exp_f64, exp_f64_batch, ln_f64, ln_f64_batch,
-    log_softmax_f32, log_softmax_f64, logsumexp_f32, logsumexp_f64, pow_f64, sin_f64,
-    sin_f64_batch, softmax_f32, softmax_f64, sqrt_f64, tanh_f64,
+    log_softmax_f32, log_softmax_f64, logsumexp_f32, logsumexp_f64, pow_f64, quick_stats_snapshot,
+    reset_quick_stats, sin_f64, sin_f64_batch, softmax_f32, softmax_f64, sqrt_f64, tanh_f64,
 };
+
+/// Maximum allowed Ziv fallback rates on the scalar bench domain.
+/// Measured rates on this VM are well below 1 %; the thresholds leave
+/// headroom for a different rounding-boundary mix without hiding a
+/// broken error bound (which would push the rate toward tens of %).
+pub const EXP_FALLBACK_LIMIT: f64 = 0.05;
+pub const LN_FALLBACK_LIMIT: f64 = 0.20;
 
 const ELEMS: usize = 4_096;
 
@@ -251,6 +258,24 @@ pub fn run_all(config: BenchConfig, filter: Option<&str>) -> Vec<BenchResult> {
     }
     softmax_scenarios(config, filter, &mut out);
     out
+}
+
+/// `(exp_fallback_rate, ln_fallback_rate)` on the same domains as
+/// `elem_exp` / `elem_ln`. Counters exist only with `quick_stats`.
+pub fn measure_quick_fallback() -> (f64, f64, u64, u64, u64, u64) {
+    reset_quick_stats();
+    let mut rng = Rng::new(0xE1E1);
+    let n = 8_192usize;
+    for _ in 0..n {
+        let x = rng.range_f64(-30.0, 30.0);
+        let _ = exp_f64(x);
+        let xl = rng.range_f64(-20.0, 20.0).exp2();
+        let _ = ln_f64(xl);
+    }
+    let (ea, ef, la, lf) = quick_stats_snapshot();
+    let exp_rate = if ea == 0 { 1.0 } else { ef as f64 / ea as f64 };
+    let ln_rate = if la == 0 { 1.0 } else { lf as f64 / la as f64 };
+    (exp_rate, ln_rate, ea, ef, la, lf)
 }
 
 /// Slice `logsumexp` / `softmax` / `log_softmax` at the lengths named

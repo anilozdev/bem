@@ -258,14 +258,16 @@ inflated by that slack, still lies strictly inside one rounding bin.
    that rounding is the correctly rounded binary32 value of the true
    real result. If a midpoint is inside the slack, fall back to the
    current DD path and `to_f32`.
-2. **Scalar f64 quick paths (upcoming #10).** Same test with
-   `ziv_round_f64`. Binary64 midpoints need 54 significand bits, so
-   the helper stores each midpoint as an exact DW pair. `to_f64`
-   alone is **not** a Ziv test: it correctly rounds the pair, not the
-   true real result. Graillat–Muller–Ogita Algorithms 8 and 9
-   correctly round `(x_h + x_ℓ) + (y_h + y_ℓ)` and are the reference
-   for a later correctly-rounded DW+DW final step; they are not
-   wired into the current kernels.
+2. **Scalar f64 quick paths (#10, `exp_f64` and `ln_f64`).** Same
+   open-bin condition, implemented by the cheaper ulp tests
+   `ziv_round_f64_ulp` / `ziv_round_f64_ulp_abs`. Binary64 midpoints
+   need 54 significand bits, so the original helper stores each
+   midpoint as an exact DW pair. `to_f64` alone is **not** a Ziv
+   test: it correctly rounds the pair, not the true real result.
+   Graillat–Muller–Ogita Algorithms 8 and 9 correctly round
+   `(x_h + x_ℓ) + (y_h + y_ℓ)` and are the reference for a later
+   correctly-rounded DW+DW final step; they are not wired into the
+   current kernels. See **Scalar Ziv quick paths** below.
 3. **Vectorized f64 quick paths (upcoming #16).** Each lane carries
    its own `(hi, lo)` and the same scalar `ε`. A lane that fails
    `ziv_f64_unambiguous` falls back independently. The proven domain
@@ -277,6 +279,65 @@ The composition is only valid on the domain of every primitive in the
 chain. Saturation, signed zeros, NaNs, and subnormals stay on the
 existing special-case exits and are outside the ε used by the Ziv
 test.
+
+## Scalar Ziv quick paths
+
+Scalar `exp_f64` and `ln_f64` try a short table-plus-polynomial
+evaluation first (`crates/bem-elem/src/quick.rs`). The rounded `f64`
+is accepted only when a slack-aware test proves that the existing
+double-double kernel would round to the same bits. On rejection the
+caller runs the unchanged DD kernel. Specials, subnormals, overflow,
+and underflow stay on the original special-case exits. The Python
+mirror is unchanged: the Cody–Waite `sin`/`cos` fast path set the
+same precedent (bit-identical outputs, fallback is the original
+algorithm).
+
+The rounding test uses slack `ε = ε_quick + ε_DD`. `ε_DD` is the
+documented error of the current kernel: `2^{-80}` relative for
+`exp` (the `exp.rs` comment quotes `~2^{-85}`) and `2^{-70}`
+relative for `ln`. `ε_quick` is composed from the lemmas in
+`bounds.rs`:
+
+- **`exp`.** Reduction `r = x − k·(ln2/512)` uses `DD::mul_f64`
+  (`3 u²`) and `DD::sub` (`3 u² + 13 u³`). `1 + r.hi` is Fast2Sum
+  (exact). The leftover, `r.lo`, and the f64 tail through `r^6/6!`
+  are recovered with Knuth two-sum. `|r| ≤ ln2/1024` keeps
+  `|r²/2| ≲ 2.3×10^{-7}`, so a few ulps of that magnitude stay
+  below `2^{-72}` absolute. The 512-entry table is built from
+  `exp_dd`, so each entry inherits `ε_DD`, and the final product
+  is DWTimesDW1 (`7 u²`). `EPS_QUICK_EXP = 2^{-68}` encloses that
+  budget.
+- **`ln`.** A 256-entry mid-bucket table on `[1, 2)` keeps
+  `|z| ≤ 1/512`. `z − z²/2` stays double-word (`two_prod` is exact
+  on this domain). The tail from `z³/3` is f64. The omitted
+  `|z|^9/9` term is `< 4×10^{-26}`. The test is absolute:
+  `ABS_QUICK_LN = 2^{-64}` plus `ε_DD · |y|`, because a relative
+  slack is the wrong model when `e·ln2 + ln(m)` cancels.
+
+The `exp` quick path runs only for `-630 < x < 709`. Both the quick
+evaluation and `exp_dd` scale an unscaled double-word pair by `2^k`,
+and that scale is exact while every nonzero limb stays normal.
+Keeping only the high word normal (`x > -708`) still allows the low
+word to become subnormal, which leaves the `bounds.rs` domain. The
+cutoff `-630` keeps a conservative `2^{-90}` unscaled low word at
+least `2^8` above `2^{-1022}`, with further magnitude margin, and
+`x < 709` keeps `hi + |lo|` finite. A scaled pair with a subnormal
+limb falls back. The `ln` quick path forms its result by addition:
+normal inputs yield values in about `[-708.4, 709.8]`, subnormal
+inputs and `|ln x| < 2^{-20}` fall back, and the remaining
+intermediates stay normal.
+
+`ziv_round_f64_ulp` accepts a candidate only when the residual of
+`RN(hi+lo)` plus the absolute slack stays strictly inside the
+rounding bin, including the quarter-ulp gap on the short side of a
+power of two. The absolute enclosure uses
+`mag · ε · (1 + 2ε) ≥ mag · ε / (1 − ε)` for `ε ≤ 1/2`, so the
+hot path does not divide. A rejection is always safe.
+
+Fallback counters compile only for `cfg(test)` and the `quick_stats`
+feature used by `bem-bench`. The release hot path has no atomics.
+`bem-bench` fails if the measured fallback rate on the scalar bench
+domain is at least 5 % for `exp` or 20 % for `ln`.
 
 ## Python bridge
 

@@ -319,6 +319,9 @@ pub fn ln_f64(x: f64) -> f64 {
     if x == 1.0 {
         return 0.0;
     }
+    if let Some(y) = crate::quick::try_ln_f64(x) {
+        return y;
+    }
     ln_dd(DD::from_f64(x)).to_f64()
 }
 

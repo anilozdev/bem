@@ -154,6 +154,132 @@ pub(crate) fn ziv_f64_unambiguous(hi: f64, lo: f64, err_bound: f64) -> bool {
     ziv_round_f64(hi, lo, err_bound).is_some()
 }
 
+/// Ulp of a finite normal binary64 value.
+#[inline]
+fn ulp_normal_f64(x: f64) -> f64 {
+    let bits = x.to_bits();
+    let exp = ((bits >> 52) & 0x7ff) as i32;
+    // For unbiased exponent ≥ −969 the ulp is itself a normal power
+    // of two, so a bit construct replaces the `mul_pow2` loop.
+    if exp > 52 {
+        f64::from_bits(((exp - 52) as u64) << 52)
+    } else {
+        crate::dd::mul_pow2(1.0, exp - 1023 - 52)
+    }
+}
+
+/// Distance from `y` down to the midpoint with the next-smaller
+/// magnitude neighbour, and up to the midpoint with the next-larger
+/// magnitude neighbour. At a power of two the lower gap is a quarter
+/// ulp and the upper gap is half an ulp (or the reverse for negatives).
+#[inline]
+fn f64_bin_gaps(y: f64) -> Option<(f64, f64)> {
+    if !y.is_finite() || y == 0.0 || y.abs() < f64::MIN_POSITIVE {
+        return None;
+    }
+    let ulp = ulp_normal_f64(y);
+    let half = 0.5 * ulp;
+    let ay = y.abs();
+    let is_pow2 = ay.to_bits() & ((1u64 << 52) - 1) == 0;
+    if y > 0.0 {
+        if is_pow2 {
+            Some((0.25 * ulp, half))
+        } else {
+            Some((half, half))
+        }
+    } else if is_pow2 {
+        Some((half, 0.25 * ulp))
+    } else {
+        Some((half, half))
+    }
+}
+
+/// Cheap conservative Ziv test for binary64.
+///
+/// Let `v = hi + lo` exactly, `y = RN(v)`, and `e = v − y`. The
+/// candidate is accepted only when
+/// `e − A > −gap_down` and `e + A < gap_up`, with `A` an absolute
+/// enclosure of the true error about `v`. That is the same open-bin
+/// condition as [`ziv_round_f64`], expressed with ulp gaps instead of
+/// double-word midpoint compares.
+///
+/// When `|lo| ≤ ulp(hi)/2` (the DW normalisation invariant),
+/// `y − hi` is exact and `e = lo − (y − hi)` is the exact residual,
+/// so a Knuth two-sum is unnecessary. `A` uses the multiply form
+/// `mag · ε · (1 + 2ε)`, which is ≥ `mag · ε / (1 − ε)` for
+/// `ε ≤ 1/2`, plus `32 u² |y|` so rounded comparisons cannot accept
+/// a value the exact test would reject. A rejection is always safe.
+///
+/// Returns `RN(hi+lo)` on success. Non-finite, zero, and subnormal
+/// candidates return `None`.
+#[inline(always)]
+pub(crate) fn ziv_round_f64_ulp(hi: f64, lo: f64, err_bound: f64) -> Option<f64> {
+    if !hi.is_finite() || !lo.is_finite() {
+        return None;
+    }
+    let y = hi + lo;
+    if !y.is_finite() || y == 0.0 || y.abs() < f64::MIN_POSITIVE {
+        return None;
+    }
+    let inflated = if err_bound <= 0.0 {
+        0.0
+    } else {
+        err_bound * (1.0 + 8.0 * U_F64) + 8.0 * U2_F64
+    };
+    let mag = hi.abs() + lo.abs();
+    // 1/(1−ε) ≤ 1+2ε for ε ≤ 1/2.
+    let abs_err = mag * inflated * (1.0 + 2.0 * inflated) + 32.0 * U2_F64 * y.abs();
+    if !abs_err.is_finite() {
+        return None;
+    }
+    let e = lo - (y - hi);
+    let ulp = ulp_normal_f64(y);
+    let half = 0.5 * ulp;
+    // Common case: y is not a power of two, so both gaps are half an ulp.
+    if y.abs().to_bits() & ((1u64 << 52) - 1) != 0 {
+        if e.abs() + abs_err < half {
+            return Some(y);
+        }
+        return None;
+    }
+    let (gap_down, gap_up) = f64_bin_gaps(y)?;
+    if e - abs_err > -gap_down && e + abs_err < gap_up {
+        Some(y)
+    } else {
+        None
+    }
+}
+
+/// Absolute-slack form of [`ziv_round_f64_ulp`]. Used when the
+/// approximation error is naturally absolute (for example `ln` near
+/// 1, where a relative bound would explode).
+#[inline(always)]
+pub(crate) fn ziv_round_f64_ulp_abs(hi: f64, lo: f64, abs_err: f64) -> Option<f64> {
+    if !hi.is_finite() || !lo.is_finite() || !abs_err.is_finite() || abs_err < 0.0 {
+        return None;
+    }
+    let y = hi + lo;
+    if !y.is_finite() || y == 0.0 || y.abs() < f64::MIN_POSITIVE {
+        return None;
+    }
+    let padded = abs_err + 32.0 * U2_F64 * y.abs() + 8.0 * U_F64 * abs_err;
+    let e = lo - (y - hi);
+    let ulp = ulp_normal_f64(y);
+    let half = 0.5 * ulp;
+    if y.abs().to_bits() & ((1u64 << 52) - 1) != 0 {
+        if e.abs() + padded < half {
+            return Some(y);
+        }
+        return None;
+    }
+    let (gap_down, gap_up) = f64_bin_gaps(y)?;
+    if e - padded > -gap_down && e + padded < gap_up {
+        Some(y)
+    } else {
+        None
+    }
+}
+
 /// `true` when the same interval lies entirely inside one binary32
 /// rounding bin.
 pub(crate) fn ziv_f32_unambiguous(hi: f64, lo: f64, err_bound: f64) -> bool {

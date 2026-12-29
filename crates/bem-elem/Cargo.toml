@@ -12,8 +12,12 @@ categories = { workspace = true }
 readme = "README.md"
 description = "Self-contained correctly-rounded transcendental functions (no host libm)"
 
+[features]
+# Bench/test-only fallback counters. Off in the release hot path.
+quick_stats = []
+
 [dependencies]
-bem-core = { version = "0.8.0", path = "../bem-core" }
+bem-core = { version = "0.9.0", path = "../bem-core" }
 
 [lib]
 name = "bem_elem"
