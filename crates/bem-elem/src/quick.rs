@@ -115,6 +115,40 @@ pub(crate) const EPS_ZIV_LN: f64 = EPS_QUICK_LN + EPS_DD_LN;
 /// poor fit when the true result is close to zero.
 const LN_TINY: f64 = 1.0 / 1_048_576.0; // 2^{-20}
 
+/// Open interval on which the `exp` quick path may run.
+///
+/// Both this path and `exp_dd` form an unscaled double-word pair in
+/// the normal range and then multiply each limb by `2^k`. That scale
+/// is exact only when every nonzero scaled limb is still normal.
+/// The low word is not bounded below by `ulp(hi)/2`. An unscaled
+/// `|lo|` near `2^{-75}` occurs, so the older window `x > -708`,
+/// which only kept `hi` normal, let `lo` become subnormal. The
+/// lemmas in [`crate::bounds`] exclude underflow, and the relative
+/// slack `|y| · 2^{-68}` is then smaller than the absolute scale
+/// error (`≈ 2^{-1075}` against a slack near `2^{-1090}` just above
+/// `-708`). `EPS_DD_EXP` has the same hole.
+///
+/// The window therefore uses a conservative floor
+/// `|lo_unscaled| ≥ 2^{-90}`, stricter than the observed minimum,
+/// and asks the scaled low word to stay at least `2^8` above
+/// `2^{-1022}`. That requires `k ≥ -924`, or `x ≳ -640.5`. The
+/// cutoff `x > -630` leaves about another `2^{15}` of magnitude.
+/// At `x = -630`, `k = -909`, so a `2^{-90}` low word scales to
+/// `2^{-999}`, well above the smallest normal.
+///
+/// The upper end `x < 709` keeps the result below `2^{1023}`:
+/// `exp(709) ≈ 8.22×10^{307}` and `f64::MAX ≈ 1.80×10^{308}`, so
+/// `hi + |lo|` stays finite. Binary64 overflow of `exp` begins near
+/// `709.78`.
+///
+/// After scaling, a pair with a non-finite or nonzero-subnormal
+/// limb is rejected. An accepted pair was scaled exactly, and
+/// `EPS_DD_EXP` applies to the DD result on the same window.
+/// Inputs outside the window run the unchanged DD kernel.
+pub(crate) const EXP_QUICK_X_MIN: f64 = -630.0;
+/// See [`EXP_QUICK_X_MIN`].
+pub(crate) const EXP_QUICK_X_MAX: f64 = 709.0;
+
 /// Ties-to-even rounding for `|y| < 2^51`.
 ///
 /// The Cody–Waite helper `(y + 2^52) - 2^52` is only valid for
@@ -289,8 +323,9 @@ fn exp_poly_at(r: DD, table: &ExpQuickTable) -> DD {
 }
 
 /// DWTimesDW1 without the overflow short-circuit. The quick-path
-/// domain (`|x| < 709`, table entries in `[1, 2)`) keeps the product
-/// finite and normal, so the proven `7 u²` bound still applies.
+/// domain (`EXP_QUICK_X_MIN < x < EXP_QUICK_X_MAX`, table entries
+/// in `[1, 2)`) keeps the unscaled product finite and normal, so
+/// the proven `7 u²` bound still applies.
 #[inline(always)]
 fn mul_dd_at<const FMA: bool>(a: DD, b: DD) -> DD {
     let (p, e) = two_prod_select::<FMA>(a.hi, b.hi);
@@ -300,6 +335,8 @@ fn mul_dd_at<const FMA: bool>(a: DD, b: DD) -> DD {
 }
 
 /// Exact `2^k` scale for `|k| ≤ 1022` on a finite normal pair.
+/// The caller must reject the result if either scaled limb is
+/// nonzero and subnormal: that multiply is not exact.
 #[inline(always)]
 fn scale_pow2_small(y: DD, k: i32) -> DD {
     let s = f64::from_bits(((k + 1023) as u64) << 52);
@@ -379,10 +416,10 @@ fn ln1p_poly_at<const FMA: bool>(z: DD) -> DD {
 #[inline(always)]
 pub(crate) fn try_exp_f64_at<const FMA: bool>(x: f64) -> Option<f64> {
     note_exp_attempt();
-    // Outside this window the DD kernel may overflow, underflow, or
-    // produce a subnormal; those regimes are excluded from the DW
-    // bounds and from the Ziv test.
-    if !(x > -708.0 && x < 709.0) {
+    // Outside [`EXP_QUICK_X_MIN`, `EXP_QUICK_X_MAX`] a scaled limb
+    // can overflow, underflow, or become subnormal. Those regimes
+    // are outside the DW bounds and the Ziv slack.
+    if !(x > EXP_QUICK_X_MIN && x < EXP_QUICK_X_MAX) {
         note_exp_fallback();
         return None;
     }
@@ -404,6 +441,16 @@ pub(crate) fn try_exp_f64_at<const FMA: bool>(x: f64) -> Option<f64> {
     let p = exp_poly_at(r, table);
     let t = table.t.get(j).copied().unwrap_or(DD::ONE);
     let y = scale_pow2_small(mul_dd_at::<FMA>(p, t), k as i32);
+    // A subnormal low word means the scale rounded. Fall back
+    // rather than apply a relative slack that assumes exact limbs.
+    if !(y.hi.is_finite()
+        && y.lo.is_finite()
+        && y.hi >= f64::MIN_POSITIVE
+        && (y.lo == 0.0 || y.lo.abs() >= f64::MIN_POSITIVE))
+    {
+        note_exp_fallback();
+        return None;
+    }
     match ziv_exp(y.hi, y.lo) {
         Some(v) => Some(v),
         None => {
@@ -469,6 +516,19 @@ pub(crate) fn try_ln_f64_at<const FMA: bool>(x: f64) -> Option<f64> {
     }
     let ln_m = ln_c.add(ln1p_poly_at::<FMA>(z));
     let y = ln_m.add(ln2_dd().mul_f64_at::<FMA>(e as f64));
+    // `ln` does not scale a tiny pair. A normal input produces a
+    // result in about `[-708.4, 709.8]`. The tiny gate below keeps
+    // `|y| ≥ 2^{-20}`, and every intermediate (`m`, `z`, `ln(c)`,
+    // `e·ln2`) stays normal. A nonzero subnormal limb would still
+    // leave the DW domain, so reject it.
+    if !(y.hi.is_finite()
+        && y.lo.is_finite()
+        && y.hi.abs() >= f64::MIN_POSITIVE
+        && (y.lo == 0.0 || y.lo.abs() >= f64::MIN_POSITIVE))
+    {
+        note_ln_fallback();
+        return None;
+    }
     if y.hi.abs() < LN_TINY {
         note_ln_fallback();
         return None;
@@ -676,7 +736,8 @@ mod tests {
             hard_exp.push(f64::from_bits(base.to_bits().wrapping_sub(1)));
         }
         for x in [
-            -745.0, -708.5, -708.0, -1e-20, 1e-20, 0.5, 1.0, 709.0, 709.7, 710.0,
+            -745.0, -708.5, -708.0, -658.5, -630.0, -629.0, -1e-20, 1e-20, 0.5, 1.0, 709.0, 709.7,
+            710.0,
         ] {
             hard_exp.push(x);
         }
@@ -756,6 +817,196 @@ mod tests {
         assert_eq!(mismatches, 0, "old-vs-new mismatches: {mismatches}");
     }
 
+    fn limb_normal_or_zero(v: f64) -> bool {
+        v == 0.0 || (v.is_finite() && v.abs() >= f64::MIN_POSITIVE)
+    }
+
+    fn pair_in_normal_domain(hi: f64, lo: f64) -> bool {
+        hi.is_finite() && lo.is_finite() && limb_normal_or_zero(hi) && limb_normal_or_zero(lo)
+    }
+
+    /// Unscaled-window reconstruction of the quick `exp` pair, using
+    /// the production domain gates.
+    fn quick_exp_pair(x: f64) -> Option<(f64, f64)> {
+        if !(x > EXP_QUICK_X_MIN && x < EXP_QUICK_X_MAX) {
+            return None;
+        }
+        let table = exp_quick_table();
+        let k_total = round_nearest_i64_signed(x * table.inv_ln2_n);
+        let j = (k_total as u64 & (EXP_TABLE_LEN as u64 - 1)) as usize;
+        let k = k_total >> EXP_LOG2_TABLE;
+        if !(-1022..=1022).contains(&(k as i32)) {
+            return None;
+        }
+        let r = DD::from_f64(x).sub(table.ln2_n.mul_f64(k_total as f64));
+        if r.hi.abs() > 0.0007 {
+            return None;
+        }
+        let p = exp_poly_at(r, table);
+        let t = table.t.get(j).copied().unwrap_or(DD::ONE);
+        let y = scale_pow2_small(mul_dd_at::<false>(p, t), k as i32);
+        Some((y.hi, y.lo))
+    }
+
+    /// Quick `ln` pair before the tiny-result gate and the Ziv test.
+    fn quick_ln_pair(x: f64) -> Option<(f64, f64)> {
+        if !(x.is_finite() && x >= f64::MIN_POSITIVE) {
+            return None;
+        }
+        let bits = x.to_bits();
+        let field = ((bits >> 52) & 0x7ff) as i32;
+        let mut e = field - 1023;
+        let mut m = f64::from_bits((bits & ((1u64 << 52) - 1)) | (1023u64 << 52));
+        if m > std::f64::consts::SQRT_2 {
+            m *= 0.5;
+            e += 1;
+        }
+        let m_bits = m.to_bits();
+        let m_field = ((m_bits >> 52) & 0x7ff) as i32;
+        let m_norm = if m_field == 1022 {
+            e -= 1;
+            m * 2.0
+        } else {
+            m
+        };
+        if !(1.0..2.0).contains(&m_norm) {
+            return None;
+        }
+        let frac_bits = m_norm.to_bits() & ((1u64 << 52) - 1);
+        let idx = (frac_bits >> (52 - LN_LOG2_TABLE as u32)) as usize;
+        let table = ln_quick_table();
+        let inv = table.inv.get(idx).copied().unwrap_or(DD::ONE);
+        let ln_c = table.ln.get(idx).copied().unwrap_or(DD::ZERO);
+        let z = inv.mul_f64(m_norm).sub_f64(1.0);
+        if z.hi.abs() > 0.002 {
+            return None;
+        }
+        let ln_m = ln_c.add(ln1p_poly_at::<false>(z));
+        let y = ln_m.add(ln2_dd().mul_f64(e as f64));
+        Some((y.hi, y.lo))
+    }
+
+    #[test]
+    fn exp_quick_domain_keeps_double_word_limbs_normal() {
+        // Just below the old window the low word was subnormal.
+        // The quick path must refuse that input, and the DD oracle
+        // must still match the public result.
+        let below_old = -707.0;
+        assert!(try_exp_f64(below_old).is_none());
+        assert!(bits_eq(exp_f64(below_old), exp_f64_dd_oracle(below_old)));
+
+        // The new cutoff itself stays on the DD kernel.
+        assert!(try_exp_f64(EXP_QUICK_X_MIN).is_none());
+        assert!(bits_eq(
+            exp_f64(EXP_QUICK_X_MIN),
+            exp_f64_dd_oracle(EXP_QUICK_X_MIN)
+        ));
+
+        // Immediately above the cutoff, both kernels keep normal
+        // limbs with margin above the smallest normal.
+        // Negative values increase when the bit pattern decreases.
+        let mut x = EXP_QUICK_X_MIN;
+        for _ in 0..4_096 {
+            x = f64::from_bits(x.to_bits() - 1);
+            let dd = crate::exp::exp_dd(DD::from_f64(x));
+            assert!(
+                pair_in_normal_domain(dd.hi, dd.lo),
+                "DD exp limbs left the normal domain at x={x} hi={} lo={}",
+                dd.hi,
+                dd.lo
+            );
+            let (hi, lo) = quick_exp_pair(x).expect("quick pair inside the window");
+            assert!(
+                pair_in_normal_domain(hi, lo),
+                "quick exp limbs left the normal domain at x={x} hi={hi} lo={lo}"
+            );
+            assert!(bits_eq(exp_f64(x), exp_f64_dd_oracle(x)));
+            // A margin sample: the low word stays well above the
+            // smallest normal, not merely barely normal.
+            assert!(
+                dd.lo == 0.0 || dd.lo.abs() > 16.0 * f64::MIN_POSITIVE,
+                "DD low word lacks margin at x={x} lo={}",
+                dd.lo
+            );
+            assert!(
+                lo == 0.0 || lo.abs() > 16.0 * f64::MIN_POSITIVE,
+                "quick low word lacks margin at x={x} lo={lo}"
+            );
+        }
+
+        // Upper edge: the last quick inputs stay finite and normal.
+        let top = f64::from_bits(EXP_QUICK_X_MAX.to_bits() - 1);
+        let dd = crate::exp::exp_dd(DD::from_f64(top));
+        assert!(pair_in_normal_domain(dd.hi, dd.lo));
+        assert!((dd.hi + dd.lo).is_finite());
+        let (hi, lo) = quick_exp_pair(top).expect("quick pair below 709");
+        assert!(pair_in_normal_domain(hi, lo));
+        assert!((hi + lo).is_finite());
+        assert!(try_exp_f64(EXP_QUICK_X_MAX).is_none());
+        assert!(bits_eq(exp_f64(top), exp_f64_dd_oracle(top)));
+        assert!(bits_eq(
+            exp_f64(EXP_QUICK_X_MAX),
+            exp_f64_dd_oracle(EXP_QUICK_X_MAX)
+        ));
+    }
+
+    #[test]
+    fn ln_quick_domain_keeps_double_word_limbs_normal() {
+        // Normal inputs, including the extremes and the binade edges.
+        // Subnormals stay on the DD kernel. Tiny results fall back
+        // before the Ziv test, and every accepted pair keeps normal
+        // limbs.
+        let mut samples = vec![
+            f64::MIN_POSITIVE,
+            f64::from_bits(f64::MIN_POSITIVE.to_bits() + 1),
+            f64::MAX,
+            1.0 + f64::EPSILON,
+            1.0 - f64::EPSILON / 2.0,
+            2.0,
+            0.5,
+        ];
+        for e in -1022..=1023 {
+            let p = crate::dd::mul_pow2(1.0, e);
+            samples.push(p);
+            if p.is_finite() && p > f64::MIN_POSITIVE {
+                samples.push(f64::from_bits(p.to_bits() - 1));
+                samples.push(f64::from_bits(p.to_bits() + 1));
+            }
+        }
+        let mut rng = Rng(0x11A_u64);
+        for _ in 0..20_000 {
+            let bits = rng.next_u64() & 0x7fff_ffff_ffff_ffff;
+            samples.push(f64::from_bits(bits));
+        }
+        for x in samples {
+            if !(x.is_finite() && x > 0.0) {
+                continue;
+            }
+            if x < f64::MIN_POSITIVE {
+                assert!(try_ln_f64(x).is_none());
+                continue;
+            }
+            let dd = crate::log_pow::ln_dd(DD::from_f64(x));
+            if let Some((hi, lo)) = quick_ln_pair(x) {
+                if hi.abs() < LN_TINY {
+                    assert!(try_ln_f64(x).is_none());
+                    continue;
+                }
+                assert!(
+                    pair_in_normal_domain(hi, lo),
+                    "quick ln limbs left the normal domain at x={x:e} hi={hi:e} lo={lo:e}"
+                );
+                assert!(
+                    pair_in_normal_domain(dd.hi, dd.lo),
+                    "DD ln limbs left the normal domain at x={x:e} hi={:e} lo={:e}",
+                    dd.hi,
+                    dd.lo
+                );
+                assert!(bits_eq(ln_f64(x), ln_f64_dd_oracle(x)));
+            }
+        }
+    }
+
     #[test]
     fn old_vs_new_ci() {
         check_exp_ln_grid(20_000, 0xC0FFEE_u64);
@@ -766,6 +1017,62 @@ mod tests {
     fn old_vs_new_long() {
         // 2e6 raw draws × 2 functions × extra dense samples ≫ CI count.
         check_exp_ln_grid(2_000_000, 0xBADC0FFEE_u64);
+    }
+
+    /// Local many-input comparison. Ignored in CI. Set
+    /// `BEM_OLD_VS_NEW_N` to the per-function input count.
+    #[test]
+    #[ignore]
+    fn old_vs_new_large() {
+        let n: u64 = std::env::var("BEM_OLD_VS_NEW_N")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1_000_000_000);
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        let chunk = n.div_ceil(threads as u64);
+        let mismatches = std::sync::atomic::AtomicU64::new(0);
+        std::thread::scope(|scope| {
+            for t in 0..threads {
+                let mismatches = &mismatches;
+                scope.spawn(move || {
+                    let start = (t as u64).saturating_mul(chunk);
+                    let end = n.min(start.saturating_add(chunk));
+                    let mut rng =
+                        Rng(0x00DD_BA11_5EED_u64 ^ (t as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                    let mut local = 0u64;
+                    for i in start..end {
+                        let bits = rng.next_u64();
+                        let x = f64::from_bits(bits);
+                        if !bits_eq(exp_f64(x), exp_f64_dd_oracle(x)) {
+                            local += 1;
+                        }
+                        let xp = f64::from_bits(bits & 0x7fff_ffff_ffff_ffff);
+                        if xp > 0.0 && !bits_eq(ln_f64(xp), ln_f64_dd_oracle(xp)) {
+                            local += 1;
+                        }
+                        // Keep the new cutoff and the former underflow
+                        // band in the sample, not only uniform bits.
+                        if i % 1024 == 0 {
+                            let edge = EXP_QUICK_X_MIN + rng.unit() * 4.0 - 2.0;
+                            if !bits_eq(exp_f64(edge), exp_f64_dd_oracle(edge)) {
+                                local += 1;
+                            }
+                            let tiny =
+                                crate::dd::mul_pow2(1.0, -1022 + (rng.next_u64() % 8) as i32);
+                            if !bits_eq(ln_f64(tiny), ln_f64_dd_oracle(tiny)) {
+                                local += 1;
+                            }
+                        }
+                    }
+                    mismatches.fetch_add(local, std::sync::atomic::Ordering::Relaxed);
+                });
+            }
+        });
+        let bad = mismatches.load(std::sync::atomic::Ordering::Relaxed);
+        eprintln!("old-vs-new large: {n} inputs per function, {threads} threads, mismatches={bad}");
+        assert_eq!(bad, 0, "old-vs-new large mismatches: {bad}");
     }
 
     #[test]

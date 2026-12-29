@@ -314,6 +314,19 @@ relative for `ln`. `ε_quick` is composed from the lemmas in
   `ABS_QUICK_LN = 2^{-64}` plus `ε_DD · |y|`, because a relative
   slack is the wrong model when `e·ln2 + ln(m)` cancels.
 
+The `exp` quick path runs only for `-630 < x < 709`. Both the quick
+evaluation and `exp_dd` scale an unscaled double-word pair by `2^k`,
+and that scale is exact while every nonzero limb stays normal.
+Keeping only the high word normal (`x > -708`) still allows the low
+word to become subnormal, which leaves the `bounds.rs` domain. The
+cutoff `-630` keeps a conservative `2^{-90}` unscaled low word at
+least `2^8` above `2^{-1022}`, with further magnitude margin, and
+`x < 709` keeps `hi + |lo|` finite. A scaled pair with a subnormal
+limb falls back. The `ln` quick path forms its result by addition:
+normal inputs yield values in about `[-708.4, 709.8]`, subnormal
+inputs and `|ln x| < 2^{-20}` fall back, and the remaining
+intermediates stay normal.
+
 `ziv_round_f64_ulp` accepts a candidate only when the residual of
 `RN(hi+lo)` plus the absolute slack stays strictly inside the
 rounding bin, including the quarter-ulp gap on the short side of a

@@ -24,7 +24,10 @@ The workspace version is declared in `Cargo.toml` (`workspace.package.version = 
   fallback rate exceeds 5 % (`exp`) or 20 % (`ln`). An old-vs-new
   differential test covers all binades, subnormals, specials, and
   hard cases (20 000 draws in CI, 2 000 000 in the ignored long
-  test). Fingerprint SHA-256 is still
+  test). The `exp` quick path is limited to `-630 < x < 709`, so
+  both the quick and DD double-word results stay in the normal
+  range; values outside that window use the unchanged DD kernel.
+  Fingerprint SHA-256 is still
   `0a848b14f3b3a87091c4bed86ceabc6edf05b6691befcefa8e2da4658703d498`.
 - Cheaper ulp forms of the binary64 Ziv test
   (`ziv_round_f64_ulp`, `ziv_round_f64_ulp_abs`) for the quick paths.

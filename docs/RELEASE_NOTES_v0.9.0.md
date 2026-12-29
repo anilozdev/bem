@@ -20,15 +20,14 @@ The quick-path error bounds are composed from the proven lemmas in
 `ε_quick + ε_DD`, with `ε_DD` the documented error of the current
 kernel. The Python mirror is unchanged.
 
-No tag is cut and nothing is published by the commit that adds these
-notes. Publishing stays on the tag-triggered workflow in
-[`RELEASING.md`](RELEASING.md).
-
 ## What changed
 
 - `exp_f64`: 512-entry DD table (8 KiB) built from `exp_dd`,
   reduction modulo `ln2/512`, mixed-precision polynomial with the
-  leading `1+r` kept in double-word arithmetic.
+  leading `1+r` kept in double-word arithmetic. The quick path
+  runs only for `-630 < x < 709`, where both the quick and DD
+  double-word results stay normal. Other finite inputs use the
+  unchanged DD kernel.
 - `ln_f64`: 256-entry mid-bucket table on `[1, 2)`, mixed-precision
   `ln(1+z)` series, absolute slack `2^{-64}` plus the DD enclosure
   scaled by `|y|`.
@@ -56,8 +55,8 @@ notes. Publishing stays on the tag-triggered workflow in
 
 | Function | v0.8.0 | v0.9.0 |
 |---|---:|---:|
-| `exp_f64` | 39.8 / 37.8 | 30.2 / 26.3 |
-| `ln_f64` | 97.0 / 112.0 | 54.8 / 53.8 |
+| `exp_f64` | 39.7 / 41.3 | 32.7 / 31.3 |
+| `ln_f64` | 98.7 / 115.3 | 61.4 / 56.4 |
 
 Fallback rates on the same bench domain: `exp` 0 / 8192, `ln`
 9 / 8192 (about 0.11 %).
