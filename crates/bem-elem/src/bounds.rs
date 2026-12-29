@@ -212,7 +212,7 @@ fn f64_bin_gaps(y: f64) -> Option<(f64, f64)> {
 ///
 /// Returns `RN(hi+lo)` on success. Non-finite, zero, and subnormal
 /// candidates return `None`.
-#[inline]
+#[inline(always)]
 pub(crate) fn ziv_round_f64_ulp(hi: f64, lo: f64, err_bound: f64) -> Option<f64> {
     if !hi.is_finite() || !lo.is_finite() {
         return None;
@@ -253,7 +253,7 @@ pub(crate) fn ziv_round_f64_ulp(hi: f64, lo: f64, err_bound: f64) -> Option<f64>
 /// Absolute-slack form of [`ziv_round_f64_ulp`]. Used when the
 /// approximation error is naturally absolute (for example `ln` near
 /// 1, where a relative bound would explode).
-#[inline]
+#[inline(always)]
 pub(crate) fn ziv_round_f64_ulp_abs(hi: f64, lo: f64, abs_err: f64) -> Option<f64> {
     if !hi.is_finite() || !lo.is_finite() || !abs_err.is_finite() || abs_err < 0.0 {
         return None;

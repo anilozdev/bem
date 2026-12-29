@@ -17,7 +17,7 @@ use crate::bounds::{
     ziv_round_f64_ulp, ziv_round_f64_ulp_abs, EPS_DW_ADD, EPS_DW_ADD_F64, EPS_DW_DIV_F64,
     EPS_DW_MUL_F64, EPS_DW_MUL_FMA, U2_F64, U_F64,
 };
-use crate::dd::{inv_ln2_dd, ln2_dd, two_prod_select, DD};
+use crate::dd::{inv_ln2_dd, ln2_dd, quick_two_sum, two_prod_select, two_sum, DD};
 use crate::exp::{exp_dd_impl, factorial_reciprocals};
 use std::sync::OnceLock;
 
@@ -62,17 +62,20 @@ pub(crate) const EPS_DD_LN: f64 = 1.0 / ((1u64 << 35) as f64) / ((1u64 << 35) as
 ///    (`3 u²`, [`EPS_DW_MUL_F64`]) and `DD::sub` (`3 u² + 13 u³`,
 ///    [`EPS_DW_ADD`]). After cancellation `|r| ≤ ln2/1024 ≈ 6.77e-4`,
 ///    the absolute reduction error is `≲ 2^{-90}` on `|x| < 709`.
-/// 2. **Polynomial.** `1 + r` is `DD::add_f64` twice
-///    ([`EPS_DW_ADD_F64`] = `2 u²`). The tail
-///    `r²/2 + … + r^6/6!` is evaluated in f64. `|r²/2| ≲ 2.3×10^{-7}`
-///    and a few ulps of that magnitude are `< 2^{-72}` absolute.
-///    Taylor remainder `|r|^7/7! < 1.3×10^{-26}`. Coefficients
-///    `1/n!` come from [`factorial_reciprocals`]. The working Horner
-///    figure [`eps_polyval_compensated`] is *not* claimed for this
-///    f64 tail; the tail error is the ulp argument above.
+/// 2. **Polynomial.** `1 + r.hi` is Fast2Sum (exact). The leftover,
+///    `r.lo`, and the f64 tail are recovered with Knuth two-sum.
+///    The tail `r²/2 + … + r^6/6!` is evaluated in f64. `|r²/2| ≲
+///    2.3×10^{-7}` and a few ulps of that magnitude are `< 2^{-72}`
+///    absolute. Taylor remainder `|r|^7/7! < 1.3×10^{-26}`.
+///    Coefficients `1/n!` come from [`factorial_reciprocals`]. The
+///    working Horner figure [`eps_polyval_compensated`] is *not*
+///    claimed for this f64 tail; the tail error is the ulp argument
+///    above.
 /// 3. **Table.** Entries are `exp_dd` of `j · ln2/512`, so each
 ///    table value inherits `EPS_DD_EXP = 2^{-80}` relative, plus
-///    `7 u²` ([`EPS_DW_MUL_FMA`]) from the final `DD::mul`.
+///    `7 u²` ([`EPS_DW_MUL_FMA`]) from the final DWTimesDW1 product
+///    (same sequence as `DD::mul`, without the overflow short-circuit
+///    that this domain cannot hit).
 /// 4. **Scale.** `scale_pow2` is exact on normal results.
 ///
 /// Composition: table `2^{-80}` ⊕ tail `< 2^{-72}` ⊕ reduction
@@ -202,6 +205,8 @@ struct ExpQuickTable {
     c4: f64,
     c5: f64,
     c6: f64,
+    inv_ln2_n: f64,
+    ln2_n: DD,
 }
 
 /// `exp(j · ln2 / 512)` for `j = 0..511`, built from the existing
@@ -225,6 +230,12 @@ fn exp_quick_table() -> &'static ExpQuickTable {
             c4: coeffs.get(4).copied().unwrap_or(DD::ZERO).hi,
             c5: coeffs.get(5).copied().unwrap_or(DD::ZERO).hi,
             c6: coeffs.get(6).copied().unwrap_or(DD::ZERO).hi,
+            inv_ln2_n: inv_ln2_dd().hi * (EXP_TABLE_LEN as f64),
+            // ln2/512 = ln2 * 2^{-9}: power-of-two scale is exact on both limbs.
+            ln2_n: DD {
+                hi: crate::dd::mul_pow2(ln2_dd().hi, -EXP_LOG2_TABLE),
+                lo: crate::dd::mul_pow2(ln2_dd().lo, -EXP_LOG2_TABLE),
+            },
         }
     })
 }
@@ -256,19 +267,76 @@ fn ln_quick_table() -> &'static LnQuickTable {
 
 /// Mixed-precision exponential on `|r| ≤ ln2/1024`.
 ///
-/// `1 + r` is two `DD::add_f64` calls (`2 u²` each). Every later
-/// term has magnitude `|r²/2| ≲ 2.3×10^{-7}`, so an f64 evaluation
-/// of `r²/2 + … + r^6/6!` has absolute error a few ulps of that
+/// `|r.hi| < 1`, so Fast2Sum(`1`, `r.hi`) is exact
+/// ([`crate::bounds::EPS_TWO_SUM`] = 0). The leftover `e`, `r.lo`,
+/// and the f64 tail are summed in f64 and recovered with Knuth
+/// two-sum against the leading word. `|tail| ≲ 2.3×10^{-7}`, so
+/// that f64 sum has absolute error `< 2^{-74}`. Every later term
+/// has magnitude `|r²/2| ≲ 2.3×10^{-7}`, so an f64 evaluation of
+/// `r²/2 + … + r^6/6!` has absolute error a few ulps of that
 /// magnitude (`≲ 2^{-72}`). The omitted `r^7/7!` term is
 /// `< 1.3×10^{-26}`. Coefficients `1/n!` come from the cached
-/// table, themselves from [`factorial_reciprocals`].
+/// table, themselves from [`factorial_reciprocals`]. The
+/// `2^{-68}` enclosure below covers this reconstruction.
 #[inline(always)]
-fn exp_poly_at<const FMA: bool>(r: DD, table: &ExpQuickTable) -> DD {
-    let _ = FMA;
+fn exp_poly_at(r: DD, table: &ExpQuickTable) -> DD {
     let rh = r.hi;
     let s2 = rh * rh;
     let tail = s2 * (0.5 + rh * (table.c3 + rh * (table.c4 + rh * (table.c5 + rh * table.c6))));
-    DD::ONE.add_f64(rh).add_f64(r.lo).add_f64(tail)
+    let (s, e) = quick_two_sum(1.0, rh);
+    let (s, e) = two_sum(s, r.lo + tail + e);
+    DD { hi: s, lo: e }
+}
+
+/// DWTimesDW1 without the overflow short-circuit. The quick-path
+/// domain (`|x| < 709`, table entries in `[1, 2)`) keeps the product
+/// finite and normal, so the proven `7 u²` bound still applies.
+#[inline(always)]
+fn mul_dd_at<const FMA: bool>(a: DD, b: DD) -> DD {
+    let (p, e) = two_prod_select::<FMA>(a.hi, b.hi);
+    let e = e + (a.hi * b.lo + a.lo * b.hi);
+    let (hi, lo) = quick_two_sum(p, e);
+    DD { hi, lo }
+}
+
+/// Exact `2^k` scale for `|k| ≤ 1022` on a finite normal pair.
+#[inline(always)]
+fn scale_pow2_small(y: DD, k: i32) -> DD {
+    let s = f64::from_bits(((k + 1023) as u64) << 52);
+    DD {
+        hi: y.hi * s,
+        lo: y.lo * s,
+    }
+}
+
+/// Positive-normal Ziv test for `exp`. Same open-bin condition as
+/// [`ziv_round_f64_ulp`], specialised to the quick-path domain
+/// (`y > 0`, finite, normal) so the hot path skips the general
+/// finite/zero/subnormal exits.
+#[inline(always)]
+fn ziv_exp(hi: f64, lo: f64) -> Option<f64> {
+    let y = hi + lo;
+    if y < f64::MIN_POSITIVE || !y.is_finite() {
+        return None;
+    }
+    let inflated = EPS_ZIV_EXP * (1.0 + 8.0 * U_F64) + 8.0 * U2_F64;
+    let mag = hi.abs() + lo.abs();
+    let abs_err = mag * inflated * (1.0 + 2.0 * inflated) + 32.0 * U2_F64 * y;
+    let e = lo - (y - hi);
+    let bits = y.to_bits();
+    let exp = ((bits >> 52) & 0x7ff) as i32;
+    let ulp = if exp > 52 {
+        f64::from_bits(((exp - 52) as u64) << 52)
+    } else {
+        crate::dd::mul_pow2(1.0, exp - 1023 - 52)
+    };
+    if bits & ((1u64 << 52) - 1) != 0 {
+        if e.abs() + abs_err < 0.5 * ulp {
+            return Some(y);
+        }
+        return None;
+    }
+    ziv_round_f64_ulp(hi, lo, EPS_ZIV_EXP)
 }
 
 /// Mixed-precision `ln(1+z)` on `|z| ≤ 0.002`.
@@ -318,33 +386,25 @@ pub(crate) fn try_exp_f64_at<const FMA: bool>(x: f64) -> Option<f64> {
         note_exp_fallback();
         return None;
     }
-    let n = EXP_TABLE_LEN as f64;
+    let table = exp_quick_table();
     // x * 512 is exact for |x| < 709.
-    let scaled = x * n;
-    let k_total = round_nearest_i64_signed(scaled * inv_ln2_dd().hi);
+    let k_total = round_nearest_i64_signed(x * table.inv_ln2_n);
     let j = (k_total as u64 & (EXP_TABLE_LEN as u64 - 1)) as usize;
     let k = k_total >> EXP_LOG2_TABLE;
-    if !(-1022..=1023).contains(&(k as i32)) {
+    if !(-1022..=1022).contains(&(k as i32)) {
         note_exp_fallback();
         return None;
     }
-    // ln2/512 = ln2 * 2^{-9}: power-of-two scale is exact on both limbs.
-    static LN2_N: OnceLock<DD> = OnceLock::new();
-    let ln2_n = *LN2_N.get_or_init(|| DD {
-        hi: crate::dd::mul_pow2(ln2_dd().hi, -EXP_LOG2_TABLE),
-        lo: crate::dd::mul_pow2(ln2_dd().lo, -EXP_LOG2_TABLE),
-    });
-    let r = DD::from_f64(x).sub(ln2_n.mul_f64_at::<FMA>(k_total as f64));
+    let r = DD::from_f64(x).sub(table.ln2_n.mul_f64_at::<FMA>(k_total as f64));
     if r.hi.abs() > 0.0007 {
         // k landed a step off; the polynomial bound assumed |r| ≤ ln2/1024.
         note_exp_fallback();
         return None;
     }
-    let table = exp_quick_table();
-    let p = exp_poly_at::<FMA>(r, table);
+    let p = exp_poly_at(r, table);
     let t = table.t.get(j).copied().unwrap_or(DD::ONE);
-    let y = p.mul_at::<FMA>(t).scale_pow2(k as i32);
-    match ziv_round_f64_ulp(y.hi, y.lo, EPS_ZIV_EXP) {
+    let y = scale_pow2_small(mul_dd_at::<FMA>(p, t), k as i32);
+    match ziv_exp(y.hi, y.lo) {
         Some(v) => Some(v),
         None => {
             note_exp_fallback();
@@ -428,11 +488,17 @@ pub(crate) fn try_ln_f64_at<const FMA: bool>(x: f64) -> Option<f64> {
     }
 }
 
-/// Runtime-FMA entry used by `exp_f64`. Compile-time FMA builds
-/// monomorphize `try_exp_f64_at::<true>`.
+/// Runtime-FMA entry used by tests that inspect the quick result.
+#[cfg(test)]
 #[inline(always)]
 pub(crate) fn try_exp_f64(x: f64) -> Option<f64> {
     crate::fma_dispatch::try_exp_f64(x)
+}
+
+/// One FMA dispatch: try the quick path, else the unchanged DD kernel.
+#[inline(always)]
+pub(crate) fn exp_f64_quick_or_dd(x: f64) -> f64 {
+    crate::fma_dispatch::exp_f64_quick_or_dd(x)
 }
 
 /// Runtime-FMA entry used by `ln_f64`.

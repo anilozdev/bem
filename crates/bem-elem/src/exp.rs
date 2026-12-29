@@ -221,10 +221,7 @@ pub fn exp_f64(x: f64) -> f64 {
     if x == f64::NEG_INFINITY {
         return 0.0;
     }
-    if let Some(y) = crate::quick::try_exp_f64(x) {
-        return y;
-    }
-    exp_dd(DD::from_f64(x)).to_f64()
+    crate::quick::exp_f64_quick_or_dd(x)
 }
 
 /// `exp(x)` for f32, computed in double-double then rounded once to f32.

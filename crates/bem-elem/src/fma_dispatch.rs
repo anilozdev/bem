@@ -62,6 +62,7 @@ macro_rules! dispatch_fma {
 dispatch_fma!(exp_dd, exp_dd_fma, exp, exp_dd_impl, DD);
 
 #[cfg(all(
+    test,
     not(target_feature = "fma"),
     any(target_arch = "x86", target_arch = "x86_64"),
 ))]
@@ -79,8 +80,62 @@ unsafe fn try_ln_f64_fma(x: f64) -> Option<f64> {
     crate::quick::try_ln_f64_at::<true>(x)
 }
 
+#[cfg(all(
+    not(target_feature = "fma"),
+    any(target_arch = "x86", target_arch = "x86_64"),
+))]
+#[target_feature(enable = "fma")]
+unsafe fn exp_f64_quick_or_dd_fma(x: f64) -> f64 {
+    if let Some(y) = crate::quick::try_exp_f64_at::<true>(x) {
+        y
+    } else {
+        crate::exp::exp_dd_impl::<true>(DD::from_f64(x)).to_f64()
+    }
+}
+
+/// Scalar `exp_f64`: one FMA choice for the quick attempt and the
+/// unchanged DD fallback.
+#[inline(always)]
+pub(crate) fn exp_f64_quick_or_dd(x: f64) -> f64 {
+    #[cfg(target_feature = "fma")]
+    {
+        let _ = use_fma;
+        if let Some(y) = crate::quick::try_exp_f64_at::<true>(x) {
+            y
+        } else {
+            crate::exp::exp_dd_impl::<true>(DD::from_f64(x)).to_f64()
+        }
+    }
+    #[cfg(all(
+        not(target_feature = "fma"),
+        any(target_arch = "x86", target_arch = "x86_64"),
+    ))]
+    {
+        if use_fma() {
+            unsafe { exp_f64_quick_or_dd_fma(x) }
+        } else if let Some(y) = crate::quick::try_exp_f64_at::<false>(x) {
+            y
+        } else {
+            crate::exp::exp_dd_impl::<false>(DD::from_f64(x)).to_f64()
+        }
+    }
+    #[cfg(all(
+        not(target_feature = "fma"),
+        not(any(target_arch = "x86", target_arch = "x86_64")),
+    ))]
+    {
+        let _ = use_fma;
+        if let Some(y) = crate::quick::try_exp_f64_at::<false>(x) {
+            y
+        } else {
+            crate::exp::exp_dd_impl::<false>(DD::from_f64(x)).to_f64()
+        }
+    }
+}
+
 /// Scalar `exp_f64` quick path with the same runtime FMA choice as
 /// `exp_dd`. Returns `None` when the Ziv test rejects.
+#[cfg(test)]
 #[inline(always)]
 pub(crate) fn try_exp_f64(x: f64) -> Option<f64> {
     #[cfg(target_feature = "fma")]
