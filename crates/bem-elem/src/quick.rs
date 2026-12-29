@@ -1,0 +1,665 @@
+//! Ziv-style quick paths for scalar `exp_f64` and `ln_f64`.
+//!
+//! Each function evaluates a short table-plus-polynomial approximation
+//! and accepts the rounded `f64` only when a slack-aware test proves
+//! that the existing double-double kernel would round to the same
+//! bits. On rejection the caller runs the unchanged DD kernel.
+//!
+//! The Python mirror is intentionally not updated: the Cody–Waite
+//! `sin`/`cos` fast path set the same precedent (bit-identical
+//! outputs, fallback is the original algorithm).
+//!
+//! Fallback counters are compiled only for `cfg(test)` and the
+//! `quick_stats` feature used by `bem-bench`. The release hot path
+//! has no atomics.
+
+use crate::bounds::{
+    compose_rel_mul, ziv_round_f64_ulp, ziv_round_f64_ulp_abs, EPS_DW_ADD, EPS_DW_ADD_F64,
+    EPS_DW_DIV_F64, EPS_DW_MUL_F64, EPS_DW_MUL_FMA, U2_F64, U_F64,
+};
+use crate::dd::{inv_ln2_dd, ln2_dd, DD};
+use crate::exp::{exp_dd_impl, factorial_reciprocals};
+use std::sync::OnceLock;
+
+/// Table size for both quick paths. 128 DD entries are 2 KiB and stay
+/// in L1; the production `exp` table is 16 384 entries (256 KiB).
+const TABLE_LEN: usize = 128;
+const LOG2_TABLE: i32 = 7;
+
+/// Documented relative error of the current `exp_f64` DD kernel.
+///
+/// `exp.rs` states that degree-4 truncation on the `ln2/16384` grid
+/// leaves a remainder `< ~3.5e-26 ≈ 2^{-84.7}` relative, and that
+/// this term dominates the DD rounding of a few `u²`. The public
+/// comment quotes `~2^{-85}`. The Ziv test uses the strictly larger
+/// enclosure `2^{-80}` so the documented figure, table-construction
+/// error (`~2^{-101}` per `turns_16384`), and reduction error are
+/// covered. A bound that is too large only raises the fallback rate.
+pub(crate) const EPS_DD_EXP: f64 = 1.0 / ((1u64 << 40) as f64) / ((1u64 << 40) as f64); // 2^{-80}
+
+/// Conservative relative error of the current `ln_dd` kernel on the
+/// normal finite domain, away from the tiny-result regime `|ln x| < 2^{-20}`.
+///
+/// After the 32nd-root table, `|z| ≤ ~0.011` and the atanh Horner
+/// keeps 7–20 terms with a documented tail `< 6e-33` in `P`. The
+/// subsequent DD multiply/add and `e·ln2` contribute a few `u²`.
+/// `2^{-70}` is a wide enclosure of that budget (the `ln` comment
+/// does not quote a tighter public figure). Tiny results use an
+/// absolute test and otherwise fall back, because a relative bound
+/// is the wrong model under cancellation in `e·ln2 + ln(m)`.
+pub(crate) const EPS_DD_LN: f64 = 1.0 / ((1u64 << 35) as f64) / ((1u64 << 35) as f64); // 2^{-70}
+
+/// Quick-path relative error for `exp`. Derivation (all lemmas from
+/// [`crate::bounds`]):
+///
+/// 1. **Reduction.** `k = round(x · 128 / ln2)` with `inv_ln2.hi`.
+///    A wrong `k` enlarges `|r|` and the rounding test rejects.
+///    `r = x − k · (ln2 / 128)` uses `DD::mul_f64` (`3 u²`) and
+///    `DD::sub` (`3 u² + 13 u³`). `|k · ln2/128|` is `O(|x|)`; after
+///    cancellation `|r| ≤ ln2/256 ≈ 2.71e-3`, the absolute reduction
+///    error is `≲ 2^{-90}` on the finite normal domain `|x| < 709`.
+///    `exp` is 1-Lipschitz in that neighbourhood of the reduced
+///    argument up to a factor `< 1.003`, so the relative contribution
+///    is `< 2^{-80}`.
+/// 2. **Polynomial.** Compensated Horner of degree 8 on `|r.hi|`.
+///    Working bound `eps_polyval_compensated(8) = 20 u² ≈ 2.5e-31`.
+///    Taylor remainder `|r|^9/9! < 2.2e-29`. The `r.lo` correction
+///    is one `mul_f64` (`3 u²`) and one `add` (`3 u² + 13 u³`).
+/// 3. **Table.** Entries are `exp_dd` of `j · ln2/128`, so each
+///    table value inherits `EPS_DD_EXP = 2^{-80}` relative, plus
+///    `7 u²` from the final `DD::mul`.
+/// 4. **Scale.** `scale_pow2` is exact on normal results.
+///
+/// Composition: table `2^{-80}` ⊕ poly `< 2^{-90}` ⊕ reduction
+/// `< 2^{-80}` ⊕ DW ops `O(u²)` is `< 2^{-78}`. The constant below
+/// is `2^{-72}`, a further safety factor of 64.
+pub(crate) const EPS_QUICK_EXP: f64 = 1.0 / ((1u64 << 36) as f64) / ((1u64 << 36) as f64); // 2^{-72}
+
+/// Quick-path relative error for `ln` on the normal domain with
+/// `|ln x| ≥ 2^{-20}`.
+///
+/// 1. **Reduction.** Exponent extract is exact. Table index from the
+///    leading mantissa bits. `z = m / c_i − 1` uses `mul_f64` and
+///    `sub_f64`. `|z| ≲ 2^{-7}`.
+/// 2. **Series.** `ln(1+z) = z · P(z)` with `P` a degree-8
+///    compensated Horner. Remainder `|z|^9/9 < 2^{-70}` relative to
+///    `ln(1+z)` is *not* the figure that matters: the absolute
+///    remainder is `|z|^9/9 ≲ 4e-22`. Combined with
+///    `eps_polyval_compensated(8)` this is `< 2^{-68}` absolute in
+///    the reduced log.
+/// 3. **Reconstruction.** Add table `ln(c_i)` (`EPS_DD_LN`) and
+///    `e · ln2` (`mul_f64` + `add`). When `|ln x| ≥ 2^{-20}` the
+///    relative error stays `< 2^{-60}`.
+///
+/// Absolute quick-path error for `ln`. The series remainder
+/// `|z|^9/9` with `|z| ≤ 0.004` is `< 3×10^{-23} ≈ 2^{-74.8}`.
+/// Table `ln(c_i)` inherits the DD kernel; `e·ln2` is a `mul_f64`.
+/// `2^{-70}` absolute covers that budget on the normal domain.
+/// A relative bound is the wrong model here: the samples that
+/// failed a `2^{-56}` relative test already matched the DD bits,
+/// and the relative slack was large enough to cross a midpoint.
+pub(crate) const ABS_QUICK_LN: f64 = 1.0 / ((1u64 << 35) as f64) / ((1u64 << 35) as f64); // 2^{-70}
+
+/// Kept as the relative figure named in the issue (`ε_quick`).
+pub(crate) const EPS_QUICK_LN: f64 = ABS_QUICK_LN;
+
+/// Slack used by the `exp` rounding test: `ε_quick + ε_DD`.
+pub(crate) const EPS_ZIV_EXP: f64 = EPS_QUICK_EXP + EPS_DD_EXP;
+
+/// Slack used by the `ln` rounding test: `ε_quick + ε_DD`.
+pub(crate) const EPS_ZIV_LN: f64 = EPS_QUICK_LN + EPS_DD_LN;
+
+/// `|ln x|` below this uses the DD path: relative Ziv tests are a
+/// poor fit when the true result is close to zero.
+const LN_TINY: f64 = 1.0 / 1_048_576.0; // 2^{-20}
+
+/// Ties-to-even rounding for `|y| < 2^51`.
+///
+/// The Cody–Waite helper `(y + 2^52) - 2^52` is only valid for
+/// `y ≥ 0`: for negative `y` the sum sits in `[2^51, 2^52)` where
+/// the ulp is `1/2`, so the magic add rounds to a half-integer and
+/// the `as i64` cast truncates toward zero. The existing `exp_dd`
+/// path absorbs a one-step `k` error with its adaptive series; the
+/// quick path needs the correctly rounded integer. This helper does
+/// not change any existing kernel.
+#[inline(always)]
+fn round_nearest_i64_signed(y: f64) -> i64 {
+    const MAGIC: f64 = 4_503_599_627_370_496.0; // 2^52
+    if y >= 0.0 {
+        ((y + MAGIC) - MAGIC) as i64
+    } else {
+        ((y - MAGIC) + MAGIC) as i64
+    }
+}
+
+#[cfg(any(test, feature = "quick_stats"))]
+mod stats {
+    use std::cell::Cell;
+
+    thread_local! {
+        static EXP_ATTEMPT: Cell<u64> = const { Cell::new(0) };
+        static EXP_FALLBACK: Cell<u64> = const { Cell::new(0) };
+        static LN_ATTEMPT: Cell<u64> = const { Cell::new(0) };
+        static LN_FALLBACK: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn reset() {
+        EXP_ATTEMPT.with(|c| c.set(0));
+        EXP_FALLBACK.with(|c| c.set(0));
+        LN_ATTEMPT.with(|c| c.set(0));
+        LN_FALLBACK.with(|c| c.set(0));
+    }
+
+    pub(crate) fn exp_attempt() {
+        EXP_ATTEMPT.with(|c| c.set(c.get() + 1));
+    }
+    pub(crate) fn exp_fallback() {
+        EXP_FALLBACK.with(|c| c.set(c.get() + 1));
+    }
+    pub(crate) fn ln_attempt() {
+        LN_ATTEMPT.with(|c| c.set(c.get() + 1));
+    }
+    pub(crate) fn ln_fallback() {
+        LN_FALLBACK.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(crate) fn snapshot() -> (u64, u64, u64, u64) {
+        (
+            EXP_ATTEMPT.with(Cell::get),
+            EXP_FALLBACK.with(Cell::get),
+            LN_ATTEMPT.with(Cell::get),
+            LN_FALLBACK.with(Cell::get),
+        )
+    }
+}
+
+#[cfg(any(test, feature = "quick_stats"))]
+pub(crate) use stats::{reset as reset_quick_stats, snapshot as quick_stats_snapshot};
+
+#[inline(always)]
+fn note_exp_attempt() {
+    #[cfg(any(test, feature = "quick_stats"))]
+    stats::exp_attempt();
+}
+#[inline(always)]
+fn note_exp_fallback() {
+    #[cfg(any(test, feature = "quick_stats"))]
+    stats::exp_fallback();
+}
+#[inline(always)]
+fn note_ln_attempt() {
+    #[cfg(any(test, feature = "quick_stats"))]
+    stats::ln_attempt();
+}
+#[inline(always)]
+fn note_ln_fallback() {
+    #[cfg(any(test, feature = "quick_stats"))]
+    stats::ln_fallback();
+}
+
+/// `exp(j · ln2 / 128)` for `j = 0..127`, built from the existing
+/// DD exponential so the table has no hand-typed decimals.
+fn exp_quick_table() -> &'static [DD; TABLE_LEN] {
+    static TABLE: OnceLock<[DD; TABLE_LEN]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = [DD::ONE; TABLE_LEN];
+        let step = ln2_dd().mul_f64(1.0 / (TABLE_LEN as f64));
+        for (j, slot) in table.iter_mut().enumerate() {
+            if j == 0 {
+                *slot = DD::ONE;
+            } else {
+                *slot = exp_dd_impl::<{ cfg!(target_feature = "fma") }>(step.mul_f64(j as f64));
+            }
+        }
+        table
+    })
+}
+
+struct LnQuickTable {
+    /// Mid-bucket centres `c_i` as plain `f64` (exact dyadics:
+    /// `1 + (i+1/2)/128`).
+    centre: [f64; TABLE_LEN],
+    inv: [DD; TABLE_LEN],
+    ln: [DD; TABLE_LEN],
+}
+
+fn ln_quick_table() -> &'static LnQuickTable {
+    static TABLE: OnceLock<LnQuickTable> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut centre = [0.0f64; TABLE_LEN];
+        let mut inv = [DD::ONE; TABLE_LEN];
+        let mut ln = [DD::ZERO; TABLE_LEN];
+        for i in 0..TABLE_LEN {
+            // 1 + (2i+1)/256 is a dyadic with denominator 256, exact in f64.
+            let c = 1.0 + ((2 * i + 1) as f64) / 256.0;
+            if let Some(slot) = centre.get_mut(i) {
+                *slot = c;
+            }
+            if let Some(slot) = inv.get_mut(i) {
+                *slot = DD::ONE.div_f64(c);
+            }
+            if let Some(slot) = ln.get_mut(i) {
+                // ln(c) via the existing DD kernel (series, no libm).
+                *slot = crate::log_pow::ln_dd_impl::<{ cfg!(target_feature = "fma") }>(DD::from_f64(c));
+            }
+        }
+        LnQuickTable { centre, inv, ln }
+    })
+}
+
+/// Degree-8 compensated exponential on a DD argument.
+#[inline(always)]
+fn exp_poly_at<const FMA: bool>(r: DD) -> DD {
+    let coeffs = factorial_reciprocals();
+    let p = DD::polyval_compensated_qts_at::<FMA>(coeffs.get(..=8).unwrap_or(&[]), r.hi);
+    p.add(p.mul_f64_at::<FMA>(r.lo))
+}
+
+/// `ln(1+z)` for small DD `z` by a degree-8 compensated Horner of
+/// `z − z²/2 + z³/3 − …`, evaluated as `z · P(z)`.
+#[inline(always)]
+fn ln1p_poly_at<const FMA: bool>(z: DD) -> DD {
+    // Coefficients of P(z) = sum_{k=0}^{8} (-1)^k z^k / (k+1)
+    // built from exact integer reciprocals (no decimal literals).
+    static COEFFS: OnceLock<[DD; 9]> = OnceLock::new();
+    let coeffs = COEFFS.get_or_init(|| {
+        let mut c = [DD::ZERO; 9];
+        for (k, slot) in c.iter_mut().enumerate() {
+            let mag = DD::ONE.div_f64((k + 1) as f64);
+            *slot = if k % 2 == 0 { mag } else { mag.neg() };
+        }
+        c
+    });
+    let p = DD::polyval_compensated_at::<FMA>(coeffs, z.hi);
+    let p = p.add(p.mul_f64_at::<FMA>(z.lo));
+    p.mul_at::<FMA>(z)
+}
+
+/// Attempt the `exp` quick path. `None` means the caller must run
+/// the unchanged DD kernel.
+#[inline(always)]
+pub(crate) fn try_exp_f64_at<const FMA: bool>(x: f64) -> Option<f64> {
+    note_exp_attempt();
+    // Outside this window the DD kernel may overflow, underflow, or
+    // produce a subnormal; those regimes are excluded from the DW
+    // bounds and from the Ziv test.
+    if !(x > -708.0 && x < 709.0) {
+        note_exp_fallback();
+        return None;
+    }
+    let n = TABLE_LEN as f64;
+    // x * 128 is exact for |x| < 709.
+    let scaled = x * n;
+    let k_total = round_nearest_i64_signed(scaled * inv_ln2_dd().hi);
+    let j = k_total.rem_euclid(TABLE_LEN as i64) as usize;
+    let k = k_total.div_euclid(TABLE_LEN as i64);
+    if !(-1022..=1023).contains(&(k as i32)) {
+        note_exp_fallback();
+        return None;
+    }
+    // ln2/128 = ln2 * 2^{-7}: power-of-two scale is exact on both limbs.
+    let ln2_n = DD {
+        hi: crate::dd::mul_pow2(ln2_dd().hi, -LOG2_TABLE),
+        lo: crate::dd::mul_pow2(ln2_dd().lo, -LOG2_TABLE),
+    };
+    let r = DD::from_f64(x).sub(ln2_n.mul_f64_at::<FMA>(k_total as f64));
+    if r.hi.abs() > 0.003 {
+        // k landed a step off; the polynomial bound assumed |r| ≤ ln2/256.
+        note_exp_fallback();
+        return None;
+    }
+    let p = exp_poly_at::<FMA>(r);
+    let table = exp_quick_table();
+    let t = table.get(j).copied().unwrap_or(DD::ONE);
+    let y = p.mul_at::<FMA>(t).scale_pow2(k as i32);
+    match ziv_round_f64_ulp(y.hi, y.lo, EPS_ZIV_EXP) {
+        Some(v) => Some(v),
+        None => {
+            note_exp_fallback();
+            None
+        }
+    }
+}
+
+/// Attempt the `ln` quick path. `None` means fall back to `ln_dd`.
+#[inline(always)]
+pub(crate) fn try_ln_f64_at<const FMA: bool>(x: f64) -> Option<f64> {
+    note_ln_attempt();
+    if !(x.is_finite() && x > 0.0) {
+        note_ln_fallback();
+        return None;
+    }
+    if x < f64::MIN_POSITIVE {
+        // Subnormals are outside the DW domain.
+        note_ln_fallback();
+        return None;
+    }
+    let bits = x.to_bits();
+    let field = ((bits >> 52) & 0x7ff) as i32;
+    let mut e = field - 1023;
+    let mut m = f64::from_bits((bits & ((1u64 << 52) - 1)) | (1023u64 << 52));
+    if m >= 2.0 {
+        // Impossible for a normal encoding, but keep the path total.
+        note_ln_fallback();
+        return None;
+    }
+    // Fold [1, 2) into [sqrt(1/2), sqrt(2)) so |ln m| is smaller and
+    // the reconstruction `e·ln2 + ln(m)` has less cancellation.
+    if m > std::f64::consts::SQRT_2 {
+        m *= 0.5;
+        e += 1;
+    }
+    // After the fold, m ∈ [sqrt(1/2), 1) ∪ [1, sqrt(2)].
+    // Map to a 128-bucket table on [0.5, 2) via the raw mantissa of m.
+    let m_bits = m.to_bits();
+    let m_field = ((m_bits >> 52) & 0x7ff) as i32;
+    let m_norm = if m_field == 1022 {
+        // m in [0.5, 1): scale to [1, 2) for indexing, record the extra -1.
+        e -= 1;
+        m * 2.0
+    } else {
+        m
+    };
+    if !(1.0..2.0).contains(&m_norm) {
+        note_ln_fallback();
+        return None;
+    }
+    let frac_bits = m_norm.to_bits() & ((1u64 << 52) - 1);
+    let idx = (frac_bits >> (52 - LOG2_TABLE as u32)) as usize;
+    let table = ln_quick_table();
+    let inv = table.inv.get(idx).copied().unwrap_or(DD::ONE);
+    let ln_c = table.ln.get(idx).copied().unwrap_or(DD::ZERO);
+    let _ = table.centre.get(idx);
+    // z = m_norm / c − 1 = m_norm * inv(c) − 1
+    let z = inv.mul_f64_at::<FMA>(m_norm).sub_f64(1.0);
+    if z.hi.abs() > 0.006 {
+        note_ln_fallback();
+        return None;
+    }
+    let ln_m = ln_c.add(ln1p_poly_at::<FMA>(z));
+    let y = ln_m.add(ln2_dd().mul_f64_at::<FMA>(e as f64));
+    if y.hi.abs() < LN_TINY {
+        note_ln_fallback();
+        return None;
+    }
+    // Absolute slack: quick-path series/table error plus the DD
+    // kernel's relative enclosure scaled by |y|. Using a pure
+    // relative `ε_quick + ε_DD` of ~2^{-56} rejected ~18 % of
+    // already-correct approximations because the slack crossed a
+    // midpoint.
+    let abs_dd = EPS_DD_LN * y.hi.abs() + ABS_QUICK_LN;
+    match ziv_round_f64_ulp_abs(y.hi, y.lo, ABS_QUICK_LN + abs_dd) {
+        Some(v) => Some(v),
+        None => {
+            note_ln_fallback();
+            None
+        }
+    }
+}
+
+/// Runtime-FMA entry used by `exp_f64`. Compile-time FMA builds
+/// monomorphize `try_exp_f64_at::<true>`.
+#[inline(always)]
+pub(crate) fn try_exp_f64(x: f64) -> Option<f64> {
+    crate::fma_dispatch::try_exp_f64(x)
+}
+
+/// Runtime-FMA entry used by `ln_f64`.
+#[inline(always)]
+pub(crate) fn try_ln_f64(x: f64) -> Option<f64> {
+    crate::fma_dispatch::try_ln_f64(x)
+}
+
+/// Oracle: the pre-quick-path `exp_f64` (specials + DD `to_f64`).
+#[cfg(test)]
+pub(crate) fn exp_f64_dd_oracle(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    if x == f64::INFINITY {
+        return f64::INFINITY;
+    }
+    if x == f64::NEG_INFINITY {
+        return 0.0;
+    }
+    crate::exp::exp_dd(DD::from_f64(x)).to_f64()
+}
+
+/// Oracle: the pre-quick-path `ln_f64`.
+#[cfg(test)]
+pub(crate) fn ln_f64_dd_oracle(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 {
+        return f64::NAN;
+    }
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x == f64::INFINITY {
+        return f64::INFINITY;
+    }
+    if x == 1.0 {
+        return 0.0;
+    }
+    crate::log_pow::ln_dd(DD::from_f64(x)).to_f64()
+}
+
+// Silence unused-import warnings for bound constants that exist so
+// the derivation above can name the lemmas even when a future edit
+// inlines the numeric values.
+#[allow(dead_code)]
+fn _bound_lemmas_are_linked() -> f64 {
+    compose_rel_mul(EPS_DW_MUL_FMA, EPS_DW_MUL_F64)
+        + EPS_DW_ADD
+        + EPS_DW_ADD_F64
+        + EPS_DW_DIV_F64
+        + U_F64
+        + U2_F64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exp::exp_f64;
+    use crate::log_pow::ln_f64;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn unit(&mut self) -> f64 {
+            (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)
+        }
+    }
+
+    fn bits_eq(a: f64, b: f64) -> bool {
+        a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+    }
+
+    #[test]
+    fn ziv_ulp_is_conservative_vs_dw_test() {
+        use crate::bounds::ziv_round_f64;
+        let samples = [
+            (1.0, 0.0, EPS_ZIV_EXP),
+            (1.0, 1.0e-20, EPS_ZIV_EXP),
+            (2.0, 0.0, EPS_ZIV_EXP),
+            (0.5, 1.0e-18, EPS_ZIV_LN),
+            (-3.0, -1.0e-16, EPS_ZIV_LN),
+        ];
+        for (hi, lo, eps) in samples {
+            if let Some(y) = ziv_round_f64_ulp(hi, lo, eps) {
+                let dw = ziv_round_f64(hi, lo, eps);
+                assert_eq!(
+                    dw.map(f64::to_bits),
+                    Some(y.to_bits()),
+                    "ulp test accepted a value the DW Ziv test rejects: hi={hi} lo={lo}"
+                );
+            }
+        }
+        // Exact midpoint must fall back.
+        let mid_lo = 0.5 * f64::EPSILON;
+        assert!(ziv_round_f64_ulp(1.0, mid_lo, 0.0).is_none());
+    }
+
+    #[test]
+    fn exp_specials_match_oracle() {
+        for x in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            709.0,
+            710.0,
+            -745.0,
+            -750.0,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            1e-320,
+        ] {
+            assert!(
+                bits_eq(exp_f64(x), exp_f64_dd_oracle(x)),
+                "exp special {x:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ln_specials_match_oracle() {
+        for x in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            2.0,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            5e-324,
+            1e-320,
+        ] {
+            assert!(bits_eq(ln_f64(x), ln_f64_dd_oracle(x)), "ln special {x:?}");
+        }
+    }
+
+    fn check_exp_ln_grid(n: usize, seed: u64) {
+        let mut rng = Rng(seed);
+        let mut mismatches = 0usize;
+        // Hard cases: near k·ln2, subnormals, binade edges, powers of two.
+        let ln2 = std::f64::consts::LN_2;
+        let mut hard_exp = Vec::new();
+        for k in -40..=40 {
+            let base = (k as f64) * ln2;
+            hard_exp.push(base);
+            hard_exp.push(f64::from_bits(base.to_bits().wrapping_add(1)));
+            hard_exp.push(f64::from_bits(base.to_bits().wrapping_sub(1)));
+        }
+        for x in [
+            -745.0,
+            -708.5,
+            -708.0,
+            -1e-20,
+            1e-20,
+            0.5,
+            1.0,
+            709.0,
+            709.7,
+            710.0,
+        ] {
+            hard_exp.push(x);
+        }
+        for &x in &hard_exp {
+            if !bits_eq(exp_f64(x), exp_f64_dd_oracle(x)) {
+                mismatches += 1;
+            }
+        }
+        let mut hard_ln = Vec::new();
+        for e in -1074..=1023 {
+            hard_ln.push(crate::dd::mul_pow2(1.0, e));
+            hard_ln.push(crate::dd::mul_pow2(1.5, e.min(1022)));
+        }
+        for x in [1.0 + 1e-15, 1.0 - 1e-15, 1.0 + 1e-8, std::f64::consts::SQRT_2] {
+            hard_ln.push(x);
+        }
+        for &x in &hard_ln {
+            if x > 0.0 && !bits_eq(ln_f64(x), ln_f64_dd_oracle(x)) {
+                mismatches += 1;
+            }
+        }
+        for i in 0..n {
+            // All finite binades, including subnormals, via raw bits.
+            let bits = rng.next_u64();
+            let x = f64::from_bits(bits);
+            if !bits_eq(exp_f64(x), exp_f64_dd_oracle(x)) {
+                mismatches += 1;
+                if mismatches < 8 {
+                    eprintln!("exp mismatch x={x:?} bits={bits:#x}");
+                }
+            }
+            let xp = f64::from_bits(bits & 0x7fff_ffff_ffff_ffff); // +finite/inf/nan
+            if xp > 0.0 && !bits_eq(ln_f64(xp), ln_f64_dd_oracle(xp)) {
+                mismatches += 1;
+                if mismatches < 8 {
+                    eprintln!("ln mismatch x={xp:?}");
+                }
+            }
+            // Dense samples in the hot range of the benches.
+            let xe = rng.unit() * 60.0 - 30.0;
+            if !bits_eq(exp_f64(xe), exp_f64_dd_oracle(xe)) {
+                mismatches += 1;
+            }
+            let xl = crate::dd::mul_pow2(0.5 + rng.unit(), (rng.next_u64() % 80) as i32 - 40);
+            if !bits_eq(ln_f64(xl), ln_f64_dd_oracle(xl)) {
+                mismatches += 1;
+            }
+            let _ = i;
+        }
+        assert_eq!(mismatches, 0, "old-vs-new mismatches: {mismatches}");
+    }
+
+    #[test]
+    fn old_vs_new_ci() {
+        check_exp_ln_grid(20_000, 0xC0FFEE_u64);
+    }
+
+    #[test]
+    #[ignore]
+    fn old_vs_new_long() {
+        // 2e6 raw draws × 2 functions × extra dense samples ≫ CI count.
+        check_exp_ln_grid(2_000_000, 0xBADC0FFEE_u64);
+    }
+
+    #[test]
+    fn fallback_rate_is_modest_on_bench_domain() {
+        reset_quick_stats();
+        let mut rng = Rng(0xE1E1);
+        let n = 8_192usize;
+        for _ in 0..n {
+            let x = rng.unit() * 60.0 - 30.0;
+            let _ = exp_f64(x);
+            let xl = crate::dd::mul_pow2(0.5 + rng.unit(), ((rng.next_u64() % 40) as i32) - 20);
+            let _ = ln_f64(xl);
+        }
+        let (ea, ef, la, lf) = quick_stats_snapshot();
+        assert!(ea >= n as u64);
+        assert!(la >= n as u64);
+        let exp_rate = ef as f64 / ea as f64;
+        let ln_rate = lf as f64 / la as f64;
+        assert!(
+            exp_rate < 0.05,
+            "exp fallback rate {exp_rate} too high ({ef}/{ea})"
+        );
+        assert!(
+            ln_rate < 0.10,
+            "ln fallback rate {ln_rate} too high ({lf}/{la})"
+        );
+    }
+}

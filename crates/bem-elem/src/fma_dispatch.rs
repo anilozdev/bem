@@ -60,6 +60,84 @@ macro_rules! dispatch_fma {
 }
 
 dispatch_fma!(exp_dd, exp_dd_fma, exp, exp_dd_impl, DD);
+
+#[cfg(all(
+    not(target_feature = "fma"),
+    any(target_arch = "x86", target_arch = "x86_64"),
+))]
+#[target_feature(enable = "fma")]
+unsafe fn try_exp_f64_fma(x: f64) -> Option<f64> {
+    crate::quick::try_exp_f64_at::<true>(x)
+}
+
+#[cfg(all(
+    not(target_feature = "fma"),
+    any(target_arch = "x86", target_arch = "x86_64"),
+))]
+#[target_feature(enable = "fma")]
+unsafe fn try_ln_f64_fma(x: f64) -> Option<f64> {
+    crate::quick::try_ln_f64_at::<true>(x)
+}
+
+/// Scalar `exp_f64` quick path with the same runtime FMA choice as
+/// `exp_dd`. Returns `None` when the Ziv test rejects.
+#[inline(always)]
+pub(crate) fn try_exp_f64(x: f64) -> Option<f64> {
+    #[cfg(target_feature = "fma")]
+    {
+        let _ = use_fma;
+        crate::quick::try_exp_f64_at::<true>(x)
+    }
+    #[cfg(all(
+        not(target_feature = "fma"),
+        any(target_arch = "x86", target_arch = "x86_64"),
+    ))]
+    {
+        if use_fma() {
+            unsafe { try_exp_f64_fma(x) }
+        } else {
+            crate::quick::try_exp_f64_at::<false>(x)
+        }
+    }
+    #[cfg(all(
+        not(target_feature = "fma"),
+        not(any(target_arch = "x86", target_arch = "x86_64")),
+    ))]
+    {
+        let _ = use_fma;
+        crate::quick::try_exp_f64_at::<false>(x)
+    }
+}
+
+/// Scalar `ln_f64` quick path with the same runtime FMA choice as
+/// `ln_dd`. Returns `None` when the Ziv test rejects.
+#[inline(always)]
+pub(crate) fn try_ln_f64(x: f64) -> Option<f64> {
+    #[cfg(target_feature = "fma")]
+    {
+        let _ = use_fma;
+        crate::quick::try_ln_f64_at::<true>(x)
+    }
+    #[cfg(all(
+        not(target_feature = "fma"),
+        any(target_arch = "x86", target_arch = "x86_64"),
+    ))]
+    {
+        if use_fma() {
+            unsafe { try_ln_f64_fma(x) }
+        } else {
+            crate::quick::try_ln_f64_at::<false>(x)
+        }
+    }
+    #[cfg(all(
+        not(target_feature = "fma"),
+        not(any(target_arch = "x86", target_arch = "x86_64")),
+    ))]
+    {
+        let _ = use_fma;
+        crate::quick::try_ln_f64_at::<false>(x)
+    }
+}
 dispatch_fma!(expm1_dd, expm1_dd_fma, exp, expm1_dd_impl, DD);
 dispatch_fma!(exp2_dd, exp2_dd_fma, exp, exp2_dd_impl, DD);
 dispatch_fma!(ln_dd, ln_dd_fma, log_pow, ln_dd_impl, DD);

@@ -32,6 +32,7 @@ mod fma_dispatch;
 mod ln_batch;
 mod log_pow;
 mod payne_fixed;
+mod quick;
 #[cfg(target_arch = "x86_64")]
 mod simd_avx2;
 #[cfg(target_arch = "x86_64")]
@@ -69,3 +70,15 @@ pub use trig::{
     cos_f32, cos_f64, erf_f32, erf_f64, sin_cos_f64, sin_f32, sin_f64, tanh_f32, tanh_f64,
 };
 pub use trig_batch::{cos_f64_batch, sin_f64_batch};
+
+/// Reset per-thread Ziv quick-path counters (`quick_stats` feature).
+#[cfg(feature = "quick_stats")]
+pub fn reset_quick_stats() {
+    quick::reset_quick_stats();
+}
+
+/// `(exp_attempts, exp_fallbacks, ln_attempts, ln_fallbacks)` on this thread.
+#[cfg(feature = "quick_stats")]
+pub fn quick_stats_snapshot() -> (u64, u64, u64, u64) {
+    quick::quick_stats_snapshot()
+}
