@@ -35,6 +35,8 @@ mirror is unchanged.
   oracle on every available dispatch tier.
 - `ARCHITECTURE.md` section **Vectorized Ziv quick paths**, with
   the bound derivation.
+- CI now runs `push` only on `main`, cancels superseded runs on the
+  same ref, and sets per-job timeouts.
 
 ## What did not change
 
