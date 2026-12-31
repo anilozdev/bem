@@ -1,12 +1,22 @@
 name: ci
 
 on:
+  # Feature-branch pushes are covered by pull_request. Running both
+  # doubled the macOS matrix and starved GitHub-hosted runners.
   push:
+    branches: [main]
   pull_request:
+
+# One in-flight run per ref. A newer commit on the same PR or on main
+# supersedes the previous run; main is cancelled only when superseded.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   llms-txt:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: verify llms.txt in-repo links
@@ -14,6 +24,7 @@ jobs:
 
   fmt-clippy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -24,6 +35,7 @@ jobs:
 
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -61,6 +73,7 @@ jobs:
 
   aarch64-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -71,6 +84,7 @@ jobs:
 
   cross-platform-verify:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -127,6 +141,7 @@ jobs:
   # including these, to the linux-x86_64 reference.
   dispatch-tiers:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -174,6 +189,7 @@ jobs:
   verify-parity:
     needs: [cross-platform-verify, dispatch-tiers]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: download all fingerprints
         uses: actions/download-artifact@v4
