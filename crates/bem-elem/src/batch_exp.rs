@@ -2,6 +2,10 @@
 //! compensated-Horner evaluations interleaved step-by-step. Each
 //! lane executes exactly the scalar operation sequence, so
 //! per-element results are bit-identical to `exp_f64`.
+//!
+//! On the Generic tier the 4-lane loop first tries the Ziv quick
+//! path and falls back per lane to the interleaved DD kernel. Other
+//! tiers stay on the DD kernels.
 
 use crate::dd::{inv_ln2_dd, DD};
 use crate::exp::{exp_f64, factorial_reciprocals, ln2_16384_dd, turns_16384};
@@ -231,7 +235,14 @@ fn exp_batch4_chunks(inputs: &[f64], out: &mut [f64]) {
         let x1 = it.next().copied().unwrap_or(0.0);
         let x2 = it.next().copied().unwrap_or(0.0);
         let x3 = it.next().copied().unwrap_or(0.0);
-        let vals = crate::fma_dispatch::exp_batch4(x0, x1, x2, x3);
+        // FMA-tier interleaved DD is already close to the scalar
+        // quick path; keep DD there. Generic Dekker DD is slower, so
+        // the 4-lane quick path runs on that tier.
+        let vals = if bem_core::use_fma() {
+            crate::fma_dispatch::exp_batch4(x0, x1, x2, x3)
+        } else {
+            crate::quick_batch::exp_quick4_or_dd(x0, x1, x2, x3)
+        };
         for (slot, v) in outp.iter_mut().zip(vals.iter()) {
             *slot = *v;
         }

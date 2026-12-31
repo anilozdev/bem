@@ -4,12 +4,36 @@ All notable changes to BitExact-Math (BEM) will be documented in this file.
 
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.9.0"`).
+The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.10.0"`).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-31
+
+### Added
+
+- **Vectorized Ziv-style quick path for batch `exp_f64` and `ln_f64`.**
+  Each lane evaluates the same table-plus-polynomial approximation as
+  the scalar quick path and commits a result only when the proven
+  slack-aware bound guarantees the same rounded bits as the existing
+  double-double kernel. Hard-to-round, special, and out-of-domain
+  lanes fall back to that DD kernel. The `exp` window stays
+  `-630 < x < 709`, so scaled double-word limbs remain normal,
+  including near underflow. Production dispatch enables the path
+  where `bem-bench` measured a speedup: Generic batch `exp`/`ln` and
+  FMA-tier batch `ln`. FMA-tier batch `exp`, AVX2+FMA, AVX-512, and
+  NEON stay on the DD kernels. SIMD images of those unused quick
+  kernels are still checked bit-for-bit in tests. Fingerprint SHA-256
+  is still
+  `0a848b14f3b3a87091c4bed86ceabc6edf05b6691befcefa8e2da4658703d498`.
+- Stress tests for near-midpoint, domain-edge, and near-underflow
+  inputs, comparing batch results with the DD oracle on every
+  available dispatch tier.
+
 ### Changed
 
+- Workspace version is `0.10.0` in the root `Cargo.toml` and
+  `python/pyproject.toml`. Path dependencies match `0.10.0`.
 - CI now runs `push` only on `main` (pull requests still run the full
   matrix), cancels superseded runs on the same ref, and sets per-job
   `timeout-minutes`. This stops duplicate macOS jobs from exhausting

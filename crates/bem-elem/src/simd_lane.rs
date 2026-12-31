@@ -1020,3 +1020,282 @@ pub(crate) unsafe fn exp_dd_batch<L: SimdF64, const FMA: bool>(args: &[DD], out:
         *o = crate::exp::exp_dd(*x);
     }
 }
+
+#[cfg(test)]
+#[inline(always)]
+unsafe fn round_nearest_i64_signed_lane(y: f64) -> i64 {
+    crate::quick::round_nearest_i64_signed(y)
+}
+
+/// Packed Ziv quick path for AVX2 / NEON batch `exp`.
+/// Production AVX2 / NEON `exp` stays on the DD kernel; tests call this
+/// image to check bits against the DD oracle.
+#[cfg(test)]
+#[inline(always)]
+pub(crate) unsafe fn exp_f64_batch_quick<L: SimdF64, const FMA: bool>(
+    inputs: &[f64],
+    out: &mut [f64],
+) {
+    let table = crate::quick::exp_quick_table();
+    let w = L::WIDTH;
+    let mut i = 0usize;
+    while i + w <= inputs.len() {
+        let inp = inputs.get(i..i + w).unwrap_or(&[]);
+        let mut k_total = [0i64; 4];
+        let mut k_shift = [0i32; 4];
+        let mut j_idx = [0usize; 4];
+        for lane in 0..w {
+            let x = inp.get(lane).copied().unwrap_or(0.0);
+            let kt = round_nearest_i64_signed_lane(x * table.inv_ln2_n);
+            if let Some(slot) = k_total.get_mut(lane) {
+                *slot = kt;
+            }
+            if let Some(slot) = k_shift.get_mut(lane) {
+                *slot = (kt >> crate::quick::EXP_LOG2_TABLE) as i32;
+            }
+            if let Some(slot) = j_idx.get_mut(lane) {
+                *slot = (kt as u64 & (crate::quick::EXP_TABLE_LEN as u64 - 1)) as usize;
+            }
+        }
+        let xv = L::loadu(inp.as_ptr());
+        let kf = {
+            let mut kf_arr = [0.0f64; 4];
+            for lane in 0..w {
+                if let Some(slot) = kf_arr.get_mut(lane) {
+                    *slot = k_total.get(lane).copied().unwrap_or(0) as f64;
+                }
+            }
+            L::loadu(kf_arr.as_ptr())
+        };
+        let (prod_hi, prod_lo) =
+            dd_mul_f64::<L, FMA>(L::splat(table.ln2_n.hi), L::splat(table.ln2_n.lo), kf);
+        let (r_hi, r_lo) = dd_add(xv, zero::<L>(), prod_hi.neg(), prod_lo.neg());
+        let rh = r_hi;
+        let s2 = rh.mul(rh);
+        let h = L::splat(table.c3).add(rh.mul(
+            L::splat(table.c4).add(rh.mul(L::splat(table.c5).add(rh.mul(L::splat(table.c6))))),
+        ));
+        let tail = s2.mul(L::splat(0.5).add(rh.mul(h)));
+        let (s, e) = quick_two_sum(L::splat(1.0), rh);
+        let (p_hi, p_lo) = two_sum(s, r_lo.add(tail).add(e));
+        let mut t_hi = [0.0f64; 4];
+        let mut t_lo = [0.0f64; 4];
+        for lane in 0..w {
+            let j = j_idx.get(lane).copied().unwrap_or(0);
+            if let Some(slot) = t_hi.get_mut(lane) {
+                *slot = table.t_hi.get(j).copied().unwrap_or(1.0);
+            }
+            if let Some(slot) = t_lo.get_mut(lane) {
+                *slot = table.t_lo.get(j).copied().unwrap_or(0.0);
+            }
+        }
+        let (y_hi, y_lo) =
+            dd_mul::<L, FMA>(p_hi, p_lo, L::loadu(t_hi.as_ptr()), L::loadu(t_lo.as_ptr()));
+        let mut hi_arr = y_hi.extract();
+        let mut lo_arr = y_lo.extract();
+        let r_arr = r_hi.extract();
+        if let Some(outp) = out.get_mut(i..i + w) {
+            for lane in 0..w {
+                let x = inp.get(lane).copied().unwrap_or(0.0);
+                let k = k_shift.get(lane).copied().unwrap_or(0);
+                let scale = if (-1022..=1022).contains(&k) {
+                    f64::from_bits(((k + 1023) as u64) << 52)
+                } else {
+                    f64::NAN
+                };
+                let h = hi_arr.get(lane).copied().unwrap_or(0.0) * scale;
+                let l = lo_arr.get(lane).copied().unwrap_or(0.0) * scale;
+                if let Some(slot) = hi_arr.get_mut(lane) {
+                    *slot = h;
+                }
+                if let Some(slot) = lo_arr.get_mut(lane) {
+                    *slot = l;
+                }
+                let r = r_arr.get(lane).copied().unwrap_or(1.0);
+                let limbs_ok = h.is_finite()
+                    && l.is_finite()
+                    && h >= f64::MIN_POSITIVE
+                    && (l == 0.0 || l.abs() >= f64::MIN_POSITIVE);
+                let ziv = if x > crate::quick::EXP_QUICK_X_MIN
+                    && x < crate::quick::EXP_QUICK_X_MAX
+                    && (-1022..=1022).contains(&k)
+                    && r.abs() <= 0.0007
+                    && limbs_ok
+                {
+                    crate::quick::ziv_exp(h, l)
+                } else {
+                    None
+                };
+                if let Some(slot) = outp.get_mut(lane) {
+                    *slot = ziv.unwrap_or_else(|| crate::quick_batch::exp_dd_lane(x));
+                }
+            }
+        }
+        i += w;
+    }
+    for (x, o) in inputs.iter().zip(out.iter_mut()).skip(i) {
+        *o = crate::quick_batch::exp_dd_lane(*x);
+    }
+}
+
+/// Packed Ziv quick path for AVX2 / NEON batch `ln`.
+/// Production AVX2 / NEON `ln` stay on the DD kernel; tests call this
+/// image to check bits against the DD oracle.
+#[cfg(test)]
+#[inline(always)]
+pub(crate) unsafe fn ln_f64_batch_quick<L: SimdF64, const FMA: bool>(
+    inputs: &[f64],
+    out: &mut [f64],
+) {
+    let table = crate::quick::ln_quick_table();
+    let ln2 = ln2_dd();
+    let w = L::WIDTH;
+    let mut recip = [0.0f64; 9];
+    for (k, slot) in recip.iter_mut().enumerate() {
+        *slot = 1.0 / ((k + 1) as f64);
+    }
+    let mut i = 0usize;
+    while i + w <= inputs.len() {
+        let inp = inputs.get(i..i + w).unwrap_or(&[]);
+        let mut e_arr = [0.0f64; 4];
+        let mut m_arr = [1.0f64; 4];
+        let mut inv_hi = [1.0f64; 4];
+        let mut inv_lo = [0.0f64; 4];
+        let mut ln_hi = [0.0f64; 4];
+        let mut ln_lo = [0.0f64; 4];
+        let mut ok = [false; 4];
+        for lane in 0..w {
+            let x = inp.get(lane).copied().unwrap_or(0.0);
+            if !(x.is_finite() && x >= f64::MIN_POSITIVE) {
+                continue;
+            }
+            let bits = x.to_bits();
+            let field = ((bits >> 52) & 0x7ff) as i32;
+            let mut e = field - 1023;
+            let mut m = f64::from_bits((bits & ((1u64 << 52) - 1)) | (1023u64 << 52));
+            if m > SQRT2 {
+                m *= 0.5;
+                e += 1;
+            }
+            let m_bits = m.to_bits();
+            let m_field = ((m_bits >> 52) & 0x7ff) as i32;
+            let m_norm = if m_field == 1022 {
+                e -= 1;
+                m * 2.0
+            } else {
+                m
+            };
+            if !(1.0..2.0).contains(&m_norm) {
+                continue;
+            }
+            let frac_bits = m_norm.to_bits() & ((1u64 << 52) - 1);
+            let idx = (frac_bits >> (52 - crate::quick::LN_LOG2_TABLE as u32)) as usize;
+            if let Some(slot) = e_arr.get_mut(lane) {
+                *slot = e as f64;
+            }
+            if let Some(slot) = m_arr.get_mut(lane) {
+                *slot = m_norm;
+            }
+            if let Some(slot) = inv_hi.get_mut(lane) {
+                *slot = table.inv_hi.get(idx).copied().unwrap_or(1.0);
+            }
+            if let Some(slot) = inv_lo.get_mut(lane) {
+                *slot = table.inv_lo.get(idx).copied().unwrap_or(0.0);
+            }
+            if let Some(slot) = ln_hi.get_mut(lane) {
+                *slot = table.ln_hi.get(idx).copied().unwrap_or(0.0);
+            }
+            if let Some(slot) = ln_lo.get_mut(lane) {
+                *slot = table.ln_lo.get(idx).copied().unwrap_or(0.0);
+            }
+            if let Some(slot) = ok.get_mut(lane) {
+                *slot = true;
+            }
+        }
+        let mv = L::loadu(m_arr.as_ptr());
+        let (z_hi0, z_lo0) =
+            dd_mul_f64::<L, FMA>(L::loadu(inv_hi.as_ptr()), L::loadu(inv_lo.as_ptr()), mv);
+        let (z_hi, z_lo) = dd_add_f64(z_hi0, z_lo0, L::splat(-1.0));
+        let (z2h, z2e) = two_prod::<L, FMA>(z_hi, z_hi);
+        let z2_lo = z2e.add(z_hi.add(z_hi).mul(z_lo));
+        let (half_hi, half_lo) = dd_mul_f64::<L, FMA>(z2h, z2_lo, L::splat(0.5));
+        let (lead_hi, lead_lo) = dd_add(z_hi, z_lo, half_hi.neg(), half_lo.neg());
+        let zh = z_hi;
+        let r3 = L::splat(recip.get(2).copied().unwrap_or(0.0));
+        let r4 = L::splat(-(recip.get(3).copied().unwrap_or(0.0)));
+        let r5 = L::splat(recip.get(4).copied().unwrap_or(0.0));
+        let r6 = L::splat(-(recip.get(5).copied().unwrap_or(0.0)));
+        let r7 = L::splat(recip.get(6).copied().unwrap_or(0.0));
+        let r8 = L::splat(-(recip.get(7).copied().unwrap_or(0.0)));
+        let tail_poly =
+            r3.add(zh.mul(r4.add(zh.mul(r5.add(zh.mul(r6.add(zh.mul(r7.add(zh.mul(r8))))))))));
+        let tail = z2h.mul(zh).mul(tail_poly);
+        let (s, e0) = two_sum(lead_hi, tail);
+        let (ln1p_hi, ln1p_lo) = quick_two_sum(s, e0.add(lead_lo));
+        let (ln_m_hi, ln_m_lo) = dd_add(
+            L::loadu(ln_hi.as_ptr()),
+            L::loadu(ln_lo.as_ptr()),
+            ln1p_hi,
+            ln1p_lo,
+        );
+        let (e_hi, e_lo) =
+            dd_mul_f64::<L, FMA>(L::splat(ln2.hi), L::splat(ln2.lo), L::loadu(e_arr.as_ptr()));
+        let (y_hi, y_lo) = dd_add(ln_m_hi, ln_m_lo, e_hi, e_lo);
+        let hi_arr = y_hi.extract();
+        let lo_arr = y_lo.extract();
+        let z_arr = z_hi.extract();
+        if let Some(outp) = out.get_mut(i..i + w) {
+            let mut any_fail = false;
+            let mut rejected = [false; 4];
+            for lane in 0..w {
+                let h = hi_arr.get(lane).copied().unwrap_or(0.0);
+                let l = lo_arr.get(lane).copied().unwrap_or(0.0);
+                let z = z_arr.get(lane).copied().unwrap_or(1.0);
+                let limbs_ok = h.is_finite()
+                    && l.is_finite()
+                    && h.abs() >= f64::MIN_POSITIVE
+                    && (l == 0.0 || l.abs() >= f64::MIN_POSITIVE);
+                let abs_dd = crate::quick::EPS_DD_LN * h.abs() + crate::quick::ABS_QUICK_LN;
+                let ziv = if ok.get(lane).copied().unwrap_or(false)
+                    && z.abs() <= 0.002
+                    && limbs_ok
+                    && h.abs() >= crate::quick::LN_TINY
+                {
+                    crate::bounds::ziv_round_f64_ulp_abs(h, l, crate::quick::ABS_QUICK_LN + abs_dd)
+                } else {
+                    None
+                };
+                if ziv.is_none() {
+                    any_fail = true;
+                }
+                if let Some(slot) = outp.get_mut(lane) {
+                    *slot = ziv.unwrap_or(0.0);
+                }
+                if let Some(slot) = rejected.get_mut(lane) {
+                    *slot = ziv.is_none();
+                }
+            }
+            if any_fail {
+                let mut tmp = [0.0f64; 4];
+                if let Some(dst) = tmp.get_mut(..w) {
+                    ln_f64_batch::<L, FMA>(inp, dst);
+                }
+                for lane in 0..w {
+                    if rejected.get(lane).copied().unwrap_or(false) {
+                        if let Some(slot) = outp.get_mut(lane) {
+                            *slot = tmp.get(lane).copied().unwrap_or_else(|| {
+                                crate::quick_batch::ln_dd_lane(
+                                    inp.get(lane).copied().unwrap_or(0.0),
+                                )
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        i += w;
+    }
+    for (x, o) in inputs.iter().zip(out.iter_mut()).skip(i) {
+        *o = crate::quick_batch::ln_dd_lane(*x);
+    }
+}

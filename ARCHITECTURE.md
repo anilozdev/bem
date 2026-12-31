@@ -268,12 +268,13 @@ inflated by that slack, still lies strictly inside one rounding bin.
    `(x_h + x_ℓ) + (y_h + y_ℓ)` and are the reference for a later
    correctly-rounded DW+DW final step; they are not wired into the
    current kernels. See **Scalar Ziv quick paths** below.
-3. **Vectorized f64 quick paths (upcoming #16).** Each lane carries
-   its own `(hi, lo)` and the same scalar `ε`. A lane that fails
-   `ziv_f64_unambiguous` falls back independently. The proven domain
-   is per-lane: a lane whose intermediates overflow, underflow, or
-   become subnormal must take the accurate path even if neighbouring
-   lanes succeed.
+3. **Vectorized f64 quick paths (#16, batch `exp_f64` and `ln_f64`).**
+   Each lane carries its own `(hi, lo)` and the same scalar `ε`. A
+   lane that fails the Ziv test falls back independently. The proven
+   domain is per-lane: a lane whose intermediates overflow, underflow,
+   or become subnormal must take the accurate path even if
+   neighbouring lanes succeed. See **Vectorized Ziv quick paths**
+   below.
 
 The composition is only valid on the domain of every primitive in the
 chain. Saturation, signed zeros, NaNs, and subnormals stay on the
@@ -338,6 +339,47 @@ Fallback counters compile only for `cfg(test)` and the `quick_stats`
 feature used by `bem-bench`. The release hot path has no atomics.
 `bem-bench` fails if the measured fallback rate on the scalar bench
 domain is at least 5 % for `exp` or 20 % for `ln`.
+
+## Vectorized Ziv quick paths
+
+Batch `exp_f64` and `ln_f64` reuse the scalar quick-path design from
+the previous section. Each lane evaluates the same table, the same
+mixed-precision polynomial, and the same slack-aware Ziv test. A lane
+is committed only when that test proves the rounded bits match the
+existing double-double kernel. Hard-to-round, special, and
+out-of-domain lanes run the unchanged DD kernel (scalar lane fix-up
+or the existing interleaved DD batch). Neighbouring lanes do not
+share a rounding decision.
+
+The proven bound is the scalar bound, applied independently per lane.
+SIMD evaluation is the per-lane image of the scalar sequence, so
+`EPS_QUICK_EXP = 2^{-68}`, `ABS_QUICK_LN = 2^{-64}`, `EPS_DD_EXP`,
+`EPS_DD_LN`, and the domain exclusions in `quick.rs` apply to every
+lane. The composition follows the #12 methodology:
+
+- Every primitive stays inside the `bounds.rs` domain: normalised
+  double-word inputs, no overflow, no underflow, no subnormal limbs.
+- The `exp` accepted window is the scalar window `-630 < x < 709`.
+  Both the quick pair and `exp_dd` scale an unscaled double-word by
+  `2^k`. That scale is exact only while every nonzero limb stays
+  normal. Keeping only the high word normal (`x > -708`) still lets
+  the low word become subnormal. The cutoff `-630` keeps a
+  conservative `2^{-90}` unscaled low word at least `2^8` above
+  `2^{-1022}`. A scaled pair with a non-finite or nonzero-subnormal
+  limb falls back, so the relative slack is never applied after a
+  rounded scale.
+- The `ln` path refuses subnormal inputs and `|ln x| < 2^{-20}`.
+  Normal inputs produce results in about `[-708.4, 709.8]`. A
+  nonzero subnormal limb falls back. The test is absolute:
+  `ABS_QUICK_LN + ε_DD · |y|`.
+
+Production dispatch enables the quick path only where `bem-bench`
+showed a speedup on this development VM: Generic batch `exp` and
+`ln`, and FMA-tier batch `ln`. The FMA-tier batch `exp`, AVX2+FMA
+batch `exp`/`ln`, AVX-512 batch `exp`/`ln`, and NEON batch
+`exp`/`ln` stay on the existing DD kernels. SIMD images of the
+unused quick kernels remain in the tree and are checked bit-for-bit
+against the DD oracle in tests.
 
 ## Python bridge
 

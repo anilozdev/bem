@@ -62,7 +62,6 @@ macro_rules! dispatch_fma {
 dispatch_fma!(exp_dd, exp_dd_fma, exp, exp_dd_impl, DD);
 
 #[cfg(all(
-    test,
     not(target_feature = "fma"),
     any(target_arch = "x86", target_arch = "x86_64"),
 ))]
@@ -135,7 +134,6 @@ pub(crate) fn exp_f64_quick_or_dd(x: f64) -> f64 {
 
 /// Scalar `exp_f64` quick path with the same runtime FMA choice as
 /// `exp_dd`. Returns `None` when the Ziv test rejects.
-#[cfg(test)]
 #[inline(always)]
 pub(crate) fn try_exp_f64(x: f64) -> Option<f64> {
     #[cfg(target_feature = "fma")]

@@ -100,6 +100,18 @@ impl SimdF64 for NeonF64 {
     }
 }
 
+/// Bit-identity probe for the NEON quick `exp` / `ln` images.
+/// Production NEON batch `exp` / `ln` stay on the DD kernels.
+#[cfg(test)]
+pub(crate) fn exp_f64_batch_quick_for_tests(inputs: &[f64], out: &mut [f64]) {
+    unsafe { crate::simd_lane::exp_f64_batch_quick::<NeonF64, false>(inputs, out) }
+}
+
+#[cfg(test)]
+pub(crate) fn ln_f64_batch_quick_for_tests(inputs: &[f64], out: &mut [f64]) {
+    unsafe { crate::simd_lane::ln_f64_batch_quick::<NeonF64, false>(inputs, out) }
+}
+
 #[inline(always)]
 pub(crate) fn exp_f64_batch(inputs: &[f64], out: &mut [f64]) {
     // AArch64 scalar kernels use Dekker products (`use_fma` is false).

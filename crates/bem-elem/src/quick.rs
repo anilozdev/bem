@@ -24,11 +24,11 @@ use std::sync::OnceLock;
 /// `exp` table: 512 DD entries = 8 KiB, L1-resident. The production
 /// kernel uses 16384 entries (256 KiB). `|r| ≤ ln2/1024 ≈ 6.8×10^{-4}`,
 /// so `r²/2 < 2^{-21}` and the tail can be evaluated in f64.
-const EXP_TABLE_LEN: usize = 512;
-const EXP_LOG2_TABLE: i32 = 9;
+pub(crate) const EXP_TABLE_LEN: usize = 512;
+pub(crate) const EXP_LOG2_TABLE: i32 = 9;
 /// `ln` table: 256 mid-bucket centres on `[1, 2)`.
-const LN_TABLE_LEN: usize = 256;
-const LN_LOG2_TABLE: i32 = 8;
+pub(crate) const LN_TABLE_LEN: usize = 256;
+pub(crate) const LN_LOG2_TABLE: i32 = 8;
 
 /// Documented relative error of the current `exp_f64` DD kernel.
 ///
@@ -113,7 +113,7 @@ pub(crate) const EPS_ZIV_LN: f64 = EPS_QUICK_LN + EPS_DD_LN;
 
 /// `|ln x|` below this uses the DD path: relative Ziv tests are a
 /// poor fit when the true result is close to zero.
-const LN_TINY: f64 = 1.0 / 1_048_576.0; // 2^{-20}
+pub(crate) const LN_TINY: f64 = 1.0 / 1_048_576.0; // 2^{-20}
 
 /// Open interval on which the `exp` quick path may run.
 ///
@@ -159,7 +159,7 @@ pub(crate) const EXP_QUICK_X_MAX: f64 = 709.0;
 /// quick path needs the correctly rounded integer. This helper does
 /// not change any existing kernel.
 #[inline(always)]
-fn round_nearest_i64_signed(y: f64) -> i64 {
+pub(crate) fn round_nearest_i64_signed(y: f64) -> i64 {
     const MAGIC: f64 = 4_503_599_627_370_496.0; // 2^52
     if y >= 0.0 {
         ((y + MAGIC) - MAGIC) as i64
@@ -233,19 +233,23 @@ fn note_ln_fallback() {
     stats::ln_fallback();
 }
 
-struct ExpQuickTable {
-    t: [DD; EXP_TABLE_LEN],
-    c3: f64,
-    c4: f64,
-    c5: f64,
-    c6: f64,
-    inv_ln2_n: f64,
-    ln2_n: DD,
+pub(crate) struct ExpQuickTable {
+    pub(crate) t: [DD; EXP_TABLE_LEN],
+    #[cfg(test)]
+    pub(crate) t_hi: [f64; EXP_TABLE_LEN],
+    #[cfg(test)]
+    pub(crate) t_lo: [f64; EXP_TABLE_LEN],
+    pub(crate) c3: f64,
+    pub(crate) c4: f64,
+    pub(crate) c5: f64,
+    pub(crate) c6: f64,
+    pub(crate) inv_ln2_n: f64,
+    pub(crate) ln2_n: DD,
 }
 
 /// `exp(j · ln2 / 512)` for `j = 0..511`, built from the existing
 /// DD exponential so the table has no hand-typed decimals.
-fn exp_quick_table() -> &'static ExpQuickTable {
+pub(crate) fn exp_quick_table() -> &'static ExpQuickTable {
     static TABLE: OnceLock<ExpQuickTable> = OnceLock::new();
     TABLE.get_or_init(|| {
         let mut t = [DD::ONE; EXP_TABLE_LEN];
@@ -258,8 +262,25 @@ fn exp_quick_table() -> &'static ExpQuickTable {
             }
         }
         let coeffs = factorial_reciprocals();
+        #[cfg(test)]
+        let mut t_hi = [0.0f64; EXP_TABLE_LEN];
+        #[cfg(test)]
+        let mut t_lo = [0.0f64; EXP_TABLE_LEN];
+        #[cfg(test)]
+        for (j, slot) in t.iter().enumerate() {
+            if let Some(dst) = t_hi.get_mut(j) {
+                *dst = slot.hi;
+            }
+            if let Some(dst) = t_lo.get_mut(j) {
+                *dst = slot.lo;
+            }
+        }
         ExpQuickTable {
             t,
+            #[cfg(test)]
+            t_hi,
+            #[cfg(test)]
+            t_lo,
             c3: coeffs.get(3).copied().unwrap_or(DD::ZERO).hi,
             c4: coeffs.get(4).copied().unwrap_or(DD::ZERO).hi,
             c5: coeffs.get(5).copied().unwrap_or(DD::ZERO).hi,
@@ -274,12 +295,20 @@ fn exp_quick_table() -> &'static ExpQuickTable {
     })
 }
 
-struct LnQuickTable {
-    inv: [DD; LN_TABLE_LEN],
-    ln: [DD; LN_TABLE_LEN],
+pub(crate) struct LnQuickTable {
+    pub(crate) inv: [DD; LN_TABLE_LEN],
+    pub(crate) ln: [DD; LN_TABLE_LEN],
+    #[cfg(test)]
+    pub(crate) inv_hi: [f64; LN_TABLE_LEN],
+    #[cfg(test)]
+    pub(crate) inv_lo: [f64; LN_TABLE_LEN],
+    #[cfg(test)]
+    pub(crate) ln_hi: [f64; LN_TABLE_LEN],
+    #[cfg(test)]
+    pub(crate) ln_lo: [f64; LN_TABLE_LEN],
 }
 
-fn ln_quick_table() -> &'static LnQuickTable {
+pub(crate) fn ln_quick_table() -> &'static LnQuickTable {
     static TABLE: OnceLock<LnQuickTable> = OnceLock::new();
     TABLE.get_or_init(|| {
         let mut inv = [DD::ONE; LN_TABLE_LEN];
@@ -295,7 +324,45 @@ fn ln_quick_table() -> &'static LnQuickTable {
                     crate::log_pow::ln_dd_impl::<{ cfg!(target_feature = "fma") }>(DD::from_f64(c));
             }
         }
-        LnQuickTable { inv, ln }
+        #[cfg(test)]
+        let mut inv_hi = [0.0f64; LN_TABLE_LEN];
+        #[cfg(test)]
+        let mut inv_lo = [0.0f64; LN_TABLE_LEN];
+        #[cfg(test)]
+        let mut ln_hi = [0.0f64; LN_TABLE_LEN];
+        #[cfg(test)]
+        let mut ln_lo = [0.0f64; LN_TABLE_LEN];
+        #[cfg(test)]
+        for i in 0..LN_TABLE_LEN {
+            if let Some(slot) = inv.get(i) {
+                if let Some(dst) = inv_hi.get_mut(i) {
+                    *dst = slot.hi;
+                }
+                if let Some(dst) = inv_lo.get_mut(i) {
+                    *dst = slot.lo;
+                }
+            }
+            if let Some(slot) = ln.get(i) {
+                if let Some(dst) = ln_hi.get_mut(i) {
+                    *dst = slot.hi;
+                }
+                if let Some(dst) = ln_lo.get_mut(i) {
+                    *dst = slot.lo;
+                }
+            }
+        }
+        LnQuickTable {
+            inv,
+            ln,
+            #[cfg(test)]
+            inv_hi,
+            #[cfg(test)]
+            inv_lo,
+            #[cfg(test)]
+            ln_hi,
+            #[cfg(test)]
+            ln_lo,
+        }
     })
 }
 
@@ -313,7 +380,7 @@ fn ln_quick_table() -> &'static LnQuickTable {
 /// table, themselves from [`factorial_reciprocals`]. The
 /// `2^{-68}` enclosure below covers this reconstruction.
 #[inline(always)]
-fn exp_poly_at(r: DD, table: &ExpQuickTable) -> DD {
+pub(crate) fn exp_poly_at(r: DD, table: &ExpQuickTable) -> DD {
     let rh = r.hi;
     let s2 = rh * rh;
     let tail = s2 * (0.5 + rh * (table.c3 + rh * (table.c4 + rh * (table.c5 + rh * table.c6))));
@@ -327,7 +394,7 @@ fn exp_poly_at(r: DD, table: &ExpQuickTable) -> DD {
 /// in `[1, 2)`) keeps the unscaled product finite and normal, so
 /// the proven `7 u²` bound still applies.
 #[inline(always)]
-fn mul_dd_at<const FMA: bool>(a: DD, b: DD) -> DD {
+pub(crate) fn mul_dd_at<const FMA: bool>(a: DD, b: DD) -> DD {
     let (p, e) = two_prod_select::<FMA>(a.hi, b.hi);
     let e = e + (a.hi * b.lo + a.lo * b.hi);
     let (hi, lo) = quick_two_sum(p, e);
@@ -338,7 +405,7 @@ fn mul_dd_at<const FMA: bool>(a: DD, b: DD) -> DD {
 /// The caller must reject the result if either scaled limb is
 /// nonzero and subnormal: that multiply is not exact.
 #[inline(always)]
-fn scale_pow2_small(y: DD, k: i32) -> DD {
+pub(crate) fn scale_pow2_small(y: DD, k: i32) -> DD {
     let s = f64::from_bits(((k + 1023) as u64) << 52);
     DD {
         hi: y.hi * s,
@@ -351,7 +418,7 @@ fn scale_pow2_small(y: DD, k: i32) -> DD {
 /// (`y > 0`, finite, normal) so the hot path skips the general
 /// finite/zero/subnormal exits.
 #[inline(always)]
-fn ziv_exp(hi: f64, lo: f64) -> Option<f64> {
+pub(crate) fn ziv_exp(hi: f64, lo: f64) -> Option<f64> {
     let y = hi + lo;
     if y < f64::MIN_POSITIVE || !y.is_finite() {
         return None;
@@ -385,7 +452,7 @@ fn ziv_exp(hi: f64, lo: f64) -> Option<f64> {
 /// `2^{-64}` absolute budget. The omitted `z^9/9` term is
 /// `< 4×10^{-26}`. Reciprocals `1/k` are computed at first use.
 #[inline(always)]
-fn ln1p_poly_at<const FMA: bool>(z: DD) -> DD {
+pub(crate) fn ln1p_poly_at<const FMA: bool>(z: DD) -> DD {
     static RECIP: OnceLock<[f64; 9]> = OnceLock::new();
     let recip = RECIP.get_or_init(|| {
         let mut r = [0.0f64; 9];
