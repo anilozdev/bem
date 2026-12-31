@@ -115,6 +115,13 @@ pub(crate) unsafe fn ln_f64_batch_avx2(inputs: &[f64], out: &mut [f64]) {
     crate::simd_lane::ln_f64_batch::<Avx2F64, true>(inputs, out);
 }
 
+/// Bit-identity probe for the AVX2 quick `ln` image. Production
+/// AVX2 `ln` stays on the DD kernel.
+#[cfg(test)]
+pub(crate) fn ln_f64_batch_quick_for_tests(inputs: &[f64], out: &mut [f64]) {
+    unsafe { crate::simd_lane::ln_f64_batch_quick::<Avx2F64, true>(inputs, out) }
+}
+
 #[target_feature(enable = "avx2,fma")]
 pub(crate) unsafe fn erf_f64_batch_avx2(inputs: &[f64], out: &mut [f64]) {
     crate::simd_lane::erf_f64_batch::<Avx2F64, true>(inputs, out);
@@ -133,6 +140,13 @@ pub(crate) unsafe fn cos_f64_batch_avx2(inputs: &[f64], out: &mut [f64]) {
 #[target_feature(enable = "avx2,fma")]
 pub(crate) unsafe fn exp_dd_batch_avx2(args: &[crate::dd::DD], out: &mut [crate::dd::DD]) {
     crate::simd_lane::exp_dd_batch::<Avx2F64, true>(args, out);
+}
+
+/// Bit-identity probe for the AVX2 quick `exp` image. Production
+/// AVX2 `exp` stays on the DD kernel.
+#[cfg(test)]
+pub(crate) fn exp_f64_batch_quick_for_tests(inputs: &[f64], out: &mut [f64]) {
+    unsafe { crate::simd_lane::exp_f64_batch_quick::<Avx2F64, true>(inputs, out) }
 }
 
 #[inline(always)]

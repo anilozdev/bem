@@ -2,6 +2,10 @@
 //! interleaved step-by-step (same per-lane operation sequences as
 //! the scalar compensated atanh path, so results are bit-identical
 //! per element), exposing instruction-level parallelism across lanes.
+//!
+//! On the Generic and FMA tiers the 4-lane loop first tries the Ziv
+//! quick path and falls back per lane to the interleaved DD kernel.
+//! AVX2, AVX-512, and NEON stay on the existing DD kernels.
 
 use crate::dd::{ln2_dd, mul_pow2, two_prod_select, two_sum, DD};
 use crate::log_pow::{ln_f64, odd_deriv_coeffs, odd_reciprocals};
@@ -171,7 +175,7 @@ fn ln_batch4_chunks(inputs: &[f64], out: &mut [f64]) {
             it.next().copied().unwrap_or(0.0),
             it.next().copied().unwrap_or(0.0),
         ];
-        let vals = crate::fma_dispatch::ln_batch4(xs);
+        let vals = crate::quick_batch::ln_quick4_or_dd(xs);
         for (slot, v) in outp.iter_mut().zip(vals.iter()) {
             *slot = *v;
         }

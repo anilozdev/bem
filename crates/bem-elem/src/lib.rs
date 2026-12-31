@@ -33,6 +33,7 @@ mod ln_batch;
 mod log_pow;
 mod payne_fixed;
 mod quick;
+mod quick_batch;
 #[cfg(target_arch = "x86_64")]
 mod simd_avx2;
 #[cfg(target_arch = "x86_64")]
@@ -47,6 +48,8 @@ mod simd_ln;
 mod simd_neon;
 #[cfg(target_arch = "x86_64")]
 mod simd_payne;
+#[cfg(all(test, target_arch = "x86_64"))]
+mod simd_quick;
 #[cfg(target_arch = "x86_64")]
 mod simd_trig;
 mod softmax;
