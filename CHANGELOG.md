@@ -8,6 +8,13 @@ The workspace version is declared in `Cargo.toml` (`workspace.package.version = 
 
 ## [Unreleased]
 
+### Changed
+
+- CI now runs `push` only on `main` (pull requests still run the full
+  matrix), cancels superseded runs on the same ref, and sets per-job
+  `timeout-minutes`. This stops duplicate macOS jobs from exhausting
+  GitHub-hosted runner capacity. Output bits are unchanged.
+
 ## [0.9.0] - 2026-12-29
 
 ### Added
