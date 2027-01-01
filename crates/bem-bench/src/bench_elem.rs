@@ -8,7 +8,8 @@
 
 use crate::harness::{compare, should_run, BenchConfig, BenchResult, Rng};
 use bem_elem::{
-    cos_f64, cos_f64_batch, erf_f64, erf_f64_batch, exp_f64, exp_f64_batch, ln_f64, ln_f64_batch,
+    cos_f64, cos_f64_batch, erf_f64, erf_f64_batch, exp_f32, exp_f32_legacy, exp_f64,
+    exp_f64_batch, f32_stats_snapshot, ln_f32, ln_f32_legacy, ln_f64, ln_f64_batch,
     log_softmax_f32, log_softmax_f64, logsumexp_f32, logsumexp_f64, pow_f64, quick_stats_snapshot,
     reset_quick_stats, sin_f64, sin_f64_batch, softmax_f32, softmax_f64, sqrt_f64, tanh_f64,
 };
@@ -42,6 +43,48 @@ pub fn run_all(config: BenchConfig, filter: Option<&str>) -> Vec<BenchResult> {
     if should_run(filter, "elem_exp") {
         row(&mut out, config, "exp", &exp_in, exp_f64, f64::exp);
     }
+    let exp32_in: Vec<f32> = exp_in.iter().map(|x| *x as f32).collect();
+    if should_run(filter, "elem_exp_f32") {
+        row_f32(&mut out, config, "exp_f32", &exp32_in, exp_f32, f32::exp);
+    }
+    if should_run(filter, "elem_exp_f32_legacy") {
+        row_f32(
+            &mut out,
+            config,
+            "exp_f32_legacy",
+            &exp32_in,
+            exp_f32_legacy,
+            f32::exp,
+        );
+    }
+    if should_run(filter, "elem_exp_f32_batch") {
+        let baseline = || exp32_in.iter().map(|x| x.exp()).sum::<f32>() as f64;
+        let bem = || exp32_in.iter().map(|x| exp_f32(*x)).sum::<f32>() as f64;
+        out.push(compare(
+            config,
+            "elem_exp_f32_batch",
+            &format!("{ELEMS} elems"),
+            ELEMS as u64,
+            ELEMS as u64,
+            ELEMS as u64,
+            baseline,
+            bem,
+        ));
+    }
+    if should_run(filter, "elem_exp_f32_legacy_batch") {
+        let baseline = || exp32_in.iter().map(|x| x.exp()).sum::<f32>() as f64;
+        let bem = || exp32_in.iter().map(|x| exp_f32_legacy(*x)).sum::<f32>() as f64;
+        out.push(compare(
+            config,
+            "elem_exp_f32_legacy_batch",
+            &format!("{ELEMS} elems"),
+            ELEMS as u64,
+            ELEMS as u64,
+            ELEMS as u64,
+            baseline,
+            bem,
+        ));
+    }
     if should_run(filter, "elem_exp_batch") {
         let mut exp_out = vec![0.0f64; ELEMS];
         let baseline = || exp_in.iter().map(|x| x.exp()).sum::<f64>();
@@ -65,6 +108,48 @@ pub fn run_all(config: BenchConfig, filter: Option<&str>) -> Vec<BenchResult> {
         .collect();
     if should_run(filter, "elem_ln") {
         row(&mut out, config, "ln", &ln_in, ln_f64, f64::ln);
+    }
+    let ln32_in: Vec<f32> = ln_in.iter().map(|x| *x as f32).collect();
+    if should_run(filter, "elem_ln_f32") {
+        row_f32(&mut out, config, "ln_f32", &ln32_in, ln_f32, f32::ln);
+    }
+    if should_run(filter, "elem_ln_f32_legacy") {
+        row_f32(
+            &mut out,
+            config,
+            "ln_f32_legacy",
+            &ln32_in,
+            ln_f32_legacy,
+            f32::ln,
+        );
+    }
+    if should_run(filter, "elem_ln_f32_batch") {
+        let baseline = || ln32_in.iter().map(|x| x.ln()).sum::<f32>() as f64;
+        let bem = || ln32_in.iter().map(|x| ln_f32(*x)).sum::<f32>() as f64;
+        out.push(compare(
+            config,
+            "elem_ln_f32_batch",
+            &format!("{ELEMS} elems"),
+            ELEMS as u64,
+            ELEMS as u64,
+            ELEMS as u64,
+            baseline,
+            bem,
+        ));
+    }
+    if should_run(filter, "elem_ln_f32_legacy_batch") {
+        let baseline = || ln32_in.iter().map(|x| x.ln()).sum::<f32>() as f64;
+        let bem = || ln32_in.iter().map(|x| ln_f32_legacy(*x)).sum::<f32>() as f64;
+        out.push(compare(
+            config,
+            "elem_ln_f32_legacy_batch",
+            &format!("{ELEMS} elems"),
+            ELEMS as u64,
+            ELEMS as u64,
+            ELEMS as u64,
+            baseline,
+            bem,
+        ));
     }
     if should_run(filter, "elem_ln_batch") {
         let mut ln_out = vec![0.0f64; ELEMS];
@@ -278,6 +363,24 @@ pub fn measure_quick_fallback() -> (f64, f64, u64, u64, u64, u64) {
     (exp_rate, ln_rate, ea, ef, la, lf)
 }
 
+/// f32 fast-path fallback rates on the same domains as `elem_exp_f32` /
+/// `elem_ln_f32`.
+pub fn measure_f32_fallback() -> (f64, f64, u64, u64, u64, u64) {
+    reset_quick_stats();
+    let mut rng = Rng::new(0xE1E1);
+    let n = 8_192usize;
+    for _ in 0..n {
+        let x = rng.range_f64(-30.0, 30.0) as f32;
+        let _ = exp_f32(x);
+        let xl = (rng.range_f64(-20.0, 20.0).exp2()) as f32;
+        let _ = ln_f32(xl);
+    }
+    let (ea, ef, la, lf) = f32_stats_snapshot();
+    let exp_rate = if ea == 0 { 1.0 } else { ef as f64 / ea as f64 };
+    let ln_rate = if la == 0 { 1.0 } else { lf as f64 / la as f64 };
+    (exp_rate, ln_rate, ea, ef, la, lf)
+}
+
 /// Slice `logsumexp` / `softmax` / `log_softmax` at the lengths named
 /// in the v0.5.0 plan. The std baseline is the textbook max-shift
 /// formula using host `exp` / `ln` (not bit-exact). `per_op_divisor`
@@ -456,6 +559,28 @@ fn std_log_softmax_f32(x: &[f32], out: &mut [f32]) {
     for (slot, v) in out.iter_mut().zip(tmp) {
         *slot = v as f32;
     }
+}
+
+fn row_f32(
+    out: &mut Vec<BenchResult>,
+    config: BenchConfig,
+    label: &str,
+    inputs: &[f32],
+    bem_fn: fn(f32) -> f32,
+    std_fn: fn(f32) -> f32,
+) {
+    let baseline = || inputs.iter().map(|x| std_fn(*x)).sum::<f32>() as f64;
+    let bem = || inputs.iter().map(|x| bem_fn(*x)).sum::<f32>() as f64;
+    out.push(compare(
+        config,
+        &format!("elem_{label}"),
+        &format!("{ELEMS} elems"),
+        ELEMS as u64,
+        ELEMS as u64,
+        ELEMS as u64,
+        baseline,
+        bem,
+    ));
 }
 
 fn row(

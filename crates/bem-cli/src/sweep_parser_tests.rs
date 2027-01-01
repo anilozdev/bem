@@ -43,6 +43,7 @@ fn flag_form_and_all_expansion() {
         vec![
             "tanh",
             "exp",
+            "ln",
             "sin",
             "erf",
             "log1p",
@@ -76,4 +77,13 @@ fn rejects_bad_values() {
     assert!(parse_sweep_args(owned(&["--stride", "x"]).into_iter()).is_err());
     assert!(parse_sweep_args(owned(&["--bogus"]).into_iter()).is_err());
     assert!(parse_sweep_args(owned(&["bogusfn"]).into_iter()).is_err());
+}
+
+#[test]
+fn compare_legacy_flag() {
+    let p =
+        parse_sweep_args(owned(&["--fn", "exp", "--compare-legacy"]).into_iter()).expect("compare");
+    assert!(p.compare_legacy);
+    assert_eq!(names(&p), vec!["exp"]);
+    assert!(parse_sweep_args(owned(&["--fn", "tanh", "--compare-legacy"]).into_iter()).is_err());
 }

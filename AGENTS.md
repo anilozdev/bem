@@ -21,6 +21,7 @@ python tests/differential/generate_vectors.py                     # regenerate t
 cargo run --release -p bem-cli -- eval tanh_f32 0.5 -1.25         # prints in/out bit patterns
 cargo run --release -p bem-cli -- audit some_file.py               # exit 1 if findings
 cargo run --release -p bem-cli -- exhaustive --fn exp --threads 32            # full 2^32 sweep (exp ~65s, erf ~127s on 32 threads)
+cargo run --release -p bem-cli -- exhaustive --fn exp --compare-legacy --threads 32  # new vs legacy DD, reports fallback rate
 cargo run --release -p bem-cli -- exhaustive --fn sin --stride 257            # sin full sweep ~70min: stride it in CI
 cargo run --release -p bem-cli -- exhaustive tanh_f32 32                      # legacy positional form still works
 cargo run --release -p bem-bench [-- --filter gemm --format csv]  # overhead vs std baselines; ~30s, debug builds warn
@@ -41,6 +42,7 @@ On Windows PowerShell set `$env:PYTHONPATH="python"` instead. The Python suites 
 - **Fixed reduction topology:** 64-element leaf blocks, 4 lanes `(l0+l1)+(l2+l3)`, adjacent-pair binary tree (`bem-core/src/reduce.rs`). Output bits invariant to SIMD width, thread count, alignment. Never `.iter().sum()`, NumPy pairwise summation, or thread-count-dependent chunking.
 - **Mirror parity:** any change to `crates/bem-elem/src/dd.rs` series/operation order must be mirrored in `python/bem_py/reference.py` in the same commit, or differential tests will (correctly) fail. Same for `reduce.rs` topology.
 - **f32 intermediate trap:** Python `float` is f64-then-cast; Rust f32 ops round once. DD→f32 conversion uses the midpoint method in `dd.rs::to_f32` (not `(hi+lo) as f32`) to avoid double rounding.
+- **f32 exp/ln fast paths** (`crates/bem-elem/src/quick_f32.rs`): scalar `exp_f32` and `ln_f32` try a plain-f64 table-plus-polynomial kernel first. Accept only when `ziv_round_f32_abs` proves the same `DD::to_f32` bits as the legacy DD kernel; otherwise run the unchanged DD path (`exp_f32_legacy` / `ln_f32_legacy`). `ε` includes the documented DD error. The Cody–Waite `ln2` split is derived at runtime from `ln2_dd` (14 mantissa bits cleared for `exp` so `k_total · ln2_hi` stays exact). `bem exhaustive --compare-legacy --fn exp|ln` must report 0 differing patterns over all `2^32` inputs. Do not enable a fast path in production if `bem-bench` shows it is not faster than the legacy kernel.
 
 ## Verification protocol (acceptance: `max ΔULP = 0`)
 

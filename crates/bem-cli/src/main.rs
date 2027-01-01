@@ -24,7 +24,7 @@ const USAGE: &str = "usage:\n  \
      bem generate <seed> <count>\n  \
      bem ulp-diff <a.txt> <b.txt>\n  \
      bem audit <file.py>\n  \
-     bem exhaustive [--fn tanh|exp|sin|erf|log1p|sigmoid|log_sigmoid|softplus|silu|gelu|all] [--threads n] [--stride s] [--sample-limit k]\n  \
+     bem exhaustive [--fn tanh|exp|ln|sin|erf|log1p|sigmoid|log_sigmoid|softplus|silu|gelu|all] [--threads n] [--stride s] [--sample-limit k] [--compare-legacy]\n  \
      bem fingerprint [--out <path>]\n  \
      bem version";
 
@@ -166,6 +166,7 @@ struct SweepArgs {
     threads: usize,
     sample_limit: usize,
     stride: u32,
+    compare_legacy: bool,
 }
 
 fn default_threads() -> usize {
@@ -187,9 +188,13 @@ where
     let mut threads = default_threads();
     let mut sample_limit: usize = 16;
     let mut stride: u32 = 1;
+    let mut compare_legacy = false;
     let mut it = args;
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "--compare-legacy" => {
+                compare_legacy = true;
+            }
             "--fn" => {
                 fn_token = Some(
                     it.next()
@@ -246,11 +251,22 @@ where
         Some(token) => vec![sweep_fns::descriptor(token)
             .ok_or_else(|| format!("unknown sweep function: {token}"))?],
     };
+    if compare_legacy {
+        for desc in &descs {
+            if desc.legacy_f32.is_none() {
+                return Err(format!(
+                    "--compare-legacy requires a function with a legacy f32 kernel (exp, ln); got {}",
+                    desc.name
+                ));
+            }
+        }
+    }
     Ok(SweepArgs {
         descs,
         threads,
         sample_limit,
         stride,
+        compare_legacy,
     })
 }
 
@@ -268,9 +284,27 @@ fn cmd_exhaustive(args: &[String]) -> ExitCode {
     };
     let mut any_mismatch = false;
     for desc in &parsed.descs {
-        let report = sweep::run_sweep(desc, parsed.threads, parsed.stride, parsed.sample_limit);
-        any_mismatch |= report.mismatches_f64 > 0;
-        sweep::print_report(&report);
+        if parsed.compare_legacy {
+            match sweep::run_compare_legacy(
+                desc,
+                parsed.threads,
+                parsed.stride,
+                parsed.sample_limit,
+            ) {
+                Ok(report) => {
+                    any_mismatch |= report.differing > 0;
+                    sweep::print_compare_report(&report);
+                }
+                Err(e) => {
+                    eprintln!("error: {e}\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            }
+        } else {
+            let report = sweep::run_sweep(desc, parsed.threads, parsed.stride, parsed.sample_limit);
+            any_mismatch |= report.mismatches_f64 > 0;
+            sweep::print_report(&report);
+        }
     }
     if any_mismatch {
         ExitCode::from(1)

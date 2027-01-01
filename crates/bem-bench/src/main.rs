@@ -122,6 +122,10 @@ fn main() -> ExitCode {
         eprintln!(
             "quick-path fallback: exp {exp_rate:.4} ({ef}/{ea}), ln {ln_rate:.4} ({lf}/{la})"
         );
+        let (e32, l32, ea32, ef32, la32, lf32) = bench_elem::measure_f32_fallback();
+        eprintln!(
+            "f32 fast-path fallback: exp {e32:.4} ({ef32}/{ea32}), ln {l32:.4} ({lf32}/{la32})"
+        );
         if exp_rate >= bench_elem::EXP_FALLBACK_LIMIT || ln_rate >= bench_elem::LN_FALLBACK_LIMIT {
             eprintln!(
                 "error: fallback rate exceeds threshold (exp < {}, ln < {})",

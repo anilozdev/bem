@@ -4,9 +4,37 @@ All notable changes to BitExact-Math (BEM) will be documented in this file.
 
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.10.0"`).
+The workspace version is declared in `Cargo.toml` (`workspace.package.version = "0.11.0"`).
 
 ## [Unreleased]
+
+## [0.11.0] - 2027-01-01
+
+### Added
+
+- **Plain-f64 fast paths for scalar `exp_f32` and `ln_f32`.** Each
+  call evaluates a Cody–Waite reduction, a 32-entry table, and a
+  short binary64 Horner polynomial (FMA-assisted on FMA tiers, with
+  a separate-rounding route otherwise). The result is accepted only
+  when an absolute-slack Ziv test proves that `[y − ε, y + ε]` lies
+  in one binary32 rounding bin of the existing `DD::to_f32` midpoint
+  method. `ε` covers both the fast-path error and the documented
+  error of the current DD kernel, so an accepted value equals the
+  legacy result. Hard-to-round, out-of-window, and unproven cases
+  fall back to the unchanged DD kernel. Subnormal binary32 `exp`
+  results, overflow, and underflow-to-zero are included in the Ziv
+  bins. `bem exhaustive --compare-legacy` checks every `2^32` f32
+  pattern against the legacy kernel and reports the fallback rate.
+  Fingerprint SHA-256 is still
+  `0a848b14f3b3a87091c4bed86ceabc6edf05b6691befcefa8e2da4658703d498`.
+- `bem_elem::exp_f32_legacy` and `ln_f32_legacy`, the pre-fast-path
+  DD oracles used by the compare sweep and by `bem-bench`.
+
+### Changed
+
+- Workspace version is `0.11.0` in the root `Cargo.toml` and
+  `python/pyproject.toml`. Path dependencies match `0.11.0`.
+- `bem exhaustive --fn` accepts `ln` / `ln_f32`.
 
 ## [0.10.0] - 2026-12-31
 

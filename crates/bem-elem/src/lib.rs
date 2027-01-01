@@ -34,6 +34,7 @@ mod log_pow;
 mod payne_fixed;
 mod quick;
 mod quick_batch;
+mod quick_f32;
 #[cfg(target_arch = "x86_64")]
 mod simd_avx2;
 #[cfg(target_arch = "x86_64")]
@@ -66,6 +67,7 @@ pub use erf::erf_f64_batch;
 pub use exp::{exp2_f32, exp2_f64, exp_f32, exp_f64, expm1_f32, expm1_f64};
 pub use ln_batch::ln_f64_batch;
 pub use log_pow::{ln_f32, ln_f64, log2_f32, log2_f64, pow_f32, pow_f64, sqrt_f32, sqrt_f64};
+pub use quick_f32::{exp_f32_legacy, ln_f32_legacy};
 pub use softmax::{
     log_softmax_f32, log_softmax_f64, logsumexp_f32, logsumexp_f64, softmax_f32, softmax_f64,
 };
@@ -75,13 +77,20 @@ pub use trig::{
 pub use trig_batch::{cos_f64_batch, sin_f64_batch};
 
 /// Reset per-thread Ziv quick-path counters (`quick_stats` feature).
-#[cfg(feature = "quick_stats")]
+#[cfg(any(test, feature = "quick_stats"))]
 pub fn reset_quick_stats() {
     quick::reset_quick_stats();
+    quick_f32::reset_f32_stats();
 }
 
 /// `(exp_attempts, exp_fallbacks, ln_attempts, ln_fallbacks)` on this thread.
 #[cfg(feature = "quick_stats")]
 pub fn quick_stats_snapshot() -> (u64, u64, u64, u64) {
     quick::quick_stats_snapshot()
+}
+
+/// f32 fast-path counters: `(exp_attempts, exp_fallbacks, ln_attempts, ln_fallbacks)`.
+#[cfg(any(test, feature = "quick_stats"))]
+pub fn f32_stats_snapshot() -> (u64, u64, u64, u64) {
+    quick_f32::f32_stats_snapshot()
 }

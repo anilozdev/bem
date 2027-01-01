@@ -247,17 +247,16 @@ bound `ε` on the value that will be rounded. The helpers in
 `bounds.rs` compose bounds and then test whether the computed pair,
 inflated by that slack, still lies strictly inside one rounding bin.
 
-1. **f32 kernels (upcoming #9).** Evaluate the existing DD kernel, or
-   a cheaper DW subset, and take `ε` as the composition of the
-   primitives actually executed (for example `mul` then `add`:
-   `compose_rel_mul` is not required for a pure Horner, but a product
-   of two DW approximations uses `ε_x + ε_y + ε_x ε_y`). Convert the
-   relative bound to an absolute slack with `abs_error_bound`. Call
-   `ziv_round_f32(hi, lo, ε)`. If the inflated pair stays strictly
-   between the two binary32 midpoints adjacent to `to_f32(hi, lo)`,
-   that rounding is the correctly rounded binary32 value of the true
-   real result. If a midpoint is inside the slack, fall back to the
-   current DD path and `to_f32`.
+1. **f32 kernels (`exp_f32` and `ln_f32`).** Evaluate a plain-f64
+   table-plus-polynomial approximation (`quick_f32.rs`) and take `ε`
+   as a conservative enclosure of that approximation plus the
+   documented error of the current DD kernel. Convert the bound to
+   an absolute slack and call `ziv_round_f32_abs(y, ε_abs)`. The
+   test uses the same midpoint method as `DD::to_f32`, including
+   subnormal binary32 bins, underflow to zero, and overflow to
+   `±∞`. If a midpoint is inside the slack, fall back to the
+   current DD path and `to_f32`. `bem exhaustive --compare-legacy`
+   certifies bit identity on all `2^32` inputs.
 2. **Scalar f64 quick paths (#10, `exp_f64` and `ln_f64`).** Same
    open-bin condition, implemented by the cheaper ulp tests
    `ziv_round_f64_ulp` / `ziv_round_f64_ulp_abs`. Binary64 midpoints

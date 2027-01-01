@@ -339,6 +339,9 @@ pub fn ln_f32(x: f32) -> f32 {
     if x == 1.0 {
         return 0.0;
     }
+    if let Some(y) = crate::quick_f32::try_ln_f32(x) {
+        return y;
+    }
     ln_dd(DD::from_f64(f64::from(x))).to_f32()
 }
 
