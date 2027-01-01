@@ -16,7 +16,9 @@ The original design document is [`start-plan.md`](start-plan.md); the
 as-built architecture is in [`ARCHITECTURE.md`](ARCHITECTURE.md), and
 repo-specific gotchas for agents are in [`AGENTS.md`](AGENTS.md).
 Release history: [`CHANGELOG.md`](CHANGELOG.md). Current notes
-(v0.10.0): [`docs/RELEASE_NOTES_v0.10.0.md`](docs/RELEASE_NOTES_v0.10.0.md).
+(v0.11.0): [`docs/RELEASE_NOTES_v0.11.0.md`](docs/RELEASE_NOTES_v0.11.0.md).
+v0.10.0 notes:
+[`docs/RELEASE_NOTES_v0.10.0.md`](docs/RELEASE_NOTES_v0.10.0.md).
 v0.9.0 notes:
 [`docs/RELEASE_NOTES_v0.9.0.md`](docs/RELEASE_NOTES_v0.9.0.md).
 v0.8.0 notes:
@@ -245,8 +247,14 @@ release builds produce identical bytes.
   mismatches at 1.02 Mpatterns/s, i.e. a full sweep is ~70 min on
   this 32-thread machine, so it is run strided in practice.
 
+  `exp_f32` and `ln_f32` use a plain-f64 fast path that falls back to
+  the DD kernel. `--compare-legacy` checks the new kernels against
+  those legacy paths on every sampled pattern.
+
   ```sh
   cargo run --release -p bem-cli -- exhaustive --fn exp --threads 32
+  cargo run --release -p bem-cli -- exhaustive --fn exp --compare-legacy --threads 32
+  cargo run --release -p bem-cli -- exhaustive --fn ln --compare-legacy --threads 32
   cargo run --release -p bem-cli -- exhaustive --fn sin --stride 257 --sample-limit 4
   cargo run --release -p bem-cli -- exhaustive tanh_f32 4   # legacy form still works
   ```

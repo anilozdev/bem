@@ -317,6 +317,10 @@ pub(crate) fn ziv_round_f64(hi: f64, lo: f64, err_bound: f64) -> Option<f64> {
 
 /// Binary32 analogue of [`ziv_round_f64`]. Midpoints of adjacent
 /// binary32 values are exact in binary64.
+///
+/// Zero, subnormal, and overflow candidates still return `None`.
+/// The f32 `exp` / `ln` fast paths use [`ziv_round_f32_abs`], which
+/// covers those bins with an absolute slack.
 pub(crate) fn ziv_round_f32(hi: f64, lo: f64, err_bound: f64) -> Option<f32> {
     if !hi.is_finite() || !lo.is_finite() {
         return None;
@@ -336,6 +340,84 @@ pub(crate) fn ziv_round_f32(hi: f64, lo: f64, err_bound: f64) -> Option<f32> {
     } else {
         None
     }
+}
+
+/// Absolute-slack binary32 Ziv test that uses the same midpoint
+/// method as [`DD::to_f32`].
+///
+/// `y` approximates a real `t` with `|t − y| ≤ abs_err`. The
+/// candidate is `DD::from_f64(y).to_f32()`. The interval
+/// `[y − pad, y + pad]` must lie strictly inside that candidate's
+/// rounding bin, including:
+/// - subnormal binary32 results (constant ulp `2^{-149}`);
+/// - underflow to signed zero (bin bounded by `±2^{-150}`);
+/// - overflow to `±∞` (bin bounded by the `DD::to_f32` overflow
+///   midpoint `±(f32::MAX + 2^{103})`).
+///
+/// `pad` inflates `abs_err` by a few binary64 ulps so a rounded
+/// compare cannot accept a value the exact test would reject.
+/// A rejection is always safe: the caller falls back to the DD
+/// kernel. Returns `None` when the candidate is NaN.
+pub(crate) fn ziv_round_f32_abs(y: f64, abs_err: f64) -> Option<f32> {
+    if !y.is_finite() || !abs_err.is_finite() || abs_err < 0.0 {
+        return None;
+    }
+    let rounded = DD::from_f64(y).to_f32();
+    if rounded.is_nan() {
+        return None;
+    }
+    let pad = abs_err + 8.0 * U_F64 * (y.abs() + abs_err) + 32.0 * U2_F64 * y.abs();
+    if !pad.is_finite() {
+        return None;
+    }
+    let lo = y - pad;
+    let hi = y + pad;
+    if !lo.is_finite() || !hi.is_finite() {
+        return None;
+    }
+    let (mid_lo, mid_hi) = f32_bin_edges(rounded)?;
+    if lo > mid_lo && hi < mid_hi {
+        Some(rounded)
+    } else {
+        None
+    }
+}
+
+/// Open bin edges `(mid_lo, mid_hi)` for a `DD::to_f32` candidate.
+/// `±∞` uses an infinite outer edge. Midpoints match `dd.rs`.
+fn f32_bin_edges(rounded: f32) -> Option<(f64, f64)> {
+    if rounded.is_nan() {
+        return None;
+    }
+    if rounded == f32::INFINITY {
+        let mid = f64::from(f32::MAX) + crate::dd::mul_pow2(1.0, 103);
+        return Some((mid, f64::INFINITY));
+    }
+    if rounded == f32::NEG_INFINITY {
+        let mid = -(f64::from(f32::MAX) + crate::dd::mul_pow2(1.0, 103));
+        return Some((f64::NEG_INFINITY, mid));
+    }
+    if !rounded.is_finite() {
+        return None;
+    }
+    let up = next_up_f32(rounded)?;
+    let down = next_down_f32(rounded)?;
+    let mid_hi = f32_midpoint_edge(rounded, up)?;
+    let mid_lo = f32_midpoint_edge(down, rounded)?;
+    Some((mid_lo, mid_hi))
+}
+
+fn f32_midpoint_edge(a: f32, b: f32) -> Option<f64> {
+    if a.is_finite() && b.is_finite() {
+        return Some((f64::from(a) + f64::from(b)) / 2.0);
+    }
+    if a == f32::MAX && b == f32::INFINITY {
+        return Some(f64::from(f32::MAX) + crate::dd::mul_pow2(1.0, 103));
+    }
+    if a == f32::NEG_INFINITY && b == -f32::MAX {
+        return Some(-(f64::from(f32::MAX) + crate::dd::mul_pow2(1.0, 103)));
+    }
+    None
 }
 
 /// Adjacent binary64 midpoints around a finite normal `x`. Each
@@ -1107,6 +1189,34 @@ mod tests {
         assert!(ziv_round_f32(mid, 0.0, EPS_DW_ADD).is_none());
         // Comfortably inside the bin of 1.0.
         assert!(ziv_round_f32(1.0, pow2i_f64(-40), EPS_DW_ADD).is_some());
+    }
+
+    #[test]
+    fn ziv_f32_abs_covers_subnormal_zero_and_overflow() {
+        // Subnormal f32: 2^{-140} is well inside its bin.
+        let y = pow2i_f64(-140);
+        let r = ziv_round_f32_abs(y, pow2i_f64(-160));
+        assert_eq!(r.map(f32::to_bits), Some((y as f32).to_bits()));
+
+        // Midpoint between 0 and the smallest subnormal must fall back.
+        let mid0 = pow2i_f64(-150);
+        assert!(ziv_round_f32_abs(mid0, 0.0).is_none());
+
+        // Far below the underflow midpoint, the interval stays in +0.
+        assert_eq!(
+            ziv_round_f32_abs(pow2i_f64(-160), pow2i_f64(-170)).map(f32::to_bits),
+            Some(0.0f32.to_bits())
+        );
+
+        // Overflow: comfortably above the DD::to_f32 overflow midpoint.
+        let over = f64::from(f32::MAX) + pow2i_f64(104);
+        assert_eq!(
+            ziv_round_f32_abs(over, pow2i_f64(90)).map(f32::to_bits),
+            Some(f32::INFINITY.to_bits())
+        );
+        // On the overflow midpoint itself: fall back.
+        let mid_over = f64::from(f32::MAX) + pow2i_f64(103);
+        assert!(ziv_round_f32_abs(mid_over, 0.0).is_none());
     }
 
     #[test]

@@ -235,6 +235,9 @@ pub fn exp_f32(x: f32) -> f32 {
     if x == f32::NEG_INFINITY {
         return 0.0;
     }
+    if let Some(y) = crate::quick_f32::try_exp_f32(x) {
+        return y;
+    }
     exp_dd(DD::from_f64(f64::from(x))).to_f32()
 }
 

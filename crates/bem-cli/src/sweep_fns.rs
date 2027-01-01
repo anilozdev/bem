@@ -15,6 +15,8 @@ pub(crate) struct FnDesc {
     pub(crate) bem_f64_cast: fn(f32) -> f32,
     /// Host `std` f32 libm, or `None` where std exposes no equivalent.
     pub(crate) host_f32: Option<fn(f32) -> f32>,
+    /// Pre-fast-path DD kernel, when a dedicated f32 path exists.
+    pub(crate) legacy_f32: Option<fn(f32) -> f32>,
 }
 
 /// All sweepable functions, in `all` expansion order (legacy `tanh` first).
@@ -24,60 +26,77 @@ pub(crate) static DESCRIPTORS: &[FnDesc] = &[
         bem_f32: bem_elem::tanh_f32,
         bem_f64_cast: |x| bem_elem::tanh_f64(f64::from(x)) as f32,
         host_f32: Some(|x| x.tanh()),
+        legacy_f32: None,
     },
     FnDesc {
         name: "exp",
         bem_f32: bem_elem::exp_f32,
         bem_f64_cast: |x| bem_elem::exp_f64(f64::from(x)) as f32,
         host_f32: Some(|x| x.exp()),
+        legacy_f32: Some(bem_elem::exp_f32_legacy),
+    },
+    FnDesc {
+        name: "ln",
+        bem_f32: bem_elem::ln_f32,
+        bem_f64_cast: |x| bem_elem::ln_f64(f64::from(x)) as f32,
+        host_f32: Some(|x| x.ln()),
+        legacy_f32: Some(bem_elem::ln_f32_legacy),
     },
     FnDesc {
         name: "sin",
         bem_f32: bem_elem::sin_f32,
         bem_f64_cast: |x| bem_elem::sin_f64(f64::from(x)) as f32,
         host_f32: Some(|x| x.sin()),
+        legacy_f32: None,
     },
     FnDesc {
         name: "erf",
         bem_f32: bem_elem::erf_f32,
         bem_f64_cast: |x| bem_elem::erf_f64(f64::from(x)) as f32,
         host_f32: None,
+        legacy_f32: None,
     },
     FnDesc {
         name: "log1p",
         bem_f32: bem_elem::log1p_f32,
         bem_f64_cast: |x| bem_elem::log1p_f64(f64::from(x)) as f32,
         host_f32: Some(|x| x.ln_1p()),
+        legacy_f32: None,
     },
     FnDesc {
         name: "sigmoid",
         bem_f32: bem_elem::sigmoid_f32,
         bem_f64_cast: |x| bem_elem::sigmoid_f64(f64::from(x)) as f32,
         host_f32: None,
+        legacy_f32: None,
     },
     FnDesc {
         name: "log_sigmoid",
         bem_f32: bem_elem::log_sigmoid_f32,
         bem_f64_cast: |x| bem_elem::log_sigmoid_f64(f64::from(x)) as f32,
         host_f32: None,
+        legacy_f32: None,
     },
     FnDesc {
         name: "softplus",
         bem_f32: bem_elem::softplus_f32,
         bem_f64_cast: |x| bem_elem::softplus_f64(f64::from(x)) as f32,
         host_f32: None,
+        legacy_f32: None,
     },
     FnDesc {
         name: "silu",
         bem_f32: bem_elem::silu_f32,
         bem_f64_cast: |x| bem_elem::silu_f64(f64::from(x)) as f32,
         host_f32: None,
+        legacy_f32: None,
     },
     FnDesc {
         name: "gelu",
         bem_f32: bem_elem::gelu_f32,
         bem_f64_cast: |x| bem_elem::gelu_f64(f64::from(x)) as f32,
         host_f32: None,
+        legacy_f32: None,
     },
 ];
 
@@ -179,13 +198,16 @@ mod tests {
         assert_eq!(descriptor("erf").map(|d| d.name), Some("erf"));
         assert!(descriptor("all").is_none());
         assert!(descriptor("log").is_none());
+        assert_eq!(descriptor("ln").map(|d| d.name), Some("ln"));
         assert!(descriptor("erf").expect("erf desc").host_f32.is_none());
         assert!(descriptor("log1p").expect("log1p desc").host_f32.is_some());
         assert!(descriptor("gelu").expect("gelu desc").host_f32.is_none());
-        for name in ["tanh", "exp", "sin", "log1p"] {
+        for name in ["tanh", "exp", "ln", "sin", "log1p"] {
             assert!(descriptor(name).expect("desc").host_f32.is_some());
         }
-        assert_eq!(all_descriptors().len(), 10);
+        assert!(descriptor("exp").expect("exp").legacy_f32.is_some());
+        assert!(descriptor("ln").expect("ln").legacy_f32.is_some());
+        assert_eq!(all_descriptors().len(), 11);
     }
 
     #[test]
